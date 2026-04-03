@@ -19,6 +19,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from disaster_bench.data.dataset import collate
+
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
@@ -41,13 +43,6 @@ OUT_DIR    = Path("reports/fema3")
 FEMA_IDX = {0: "intact", 1: "damaged", 2: "damaged", 3: "destroyed"}
 FEMA_CLASSES = ["intact", "damaged", "destroyed"]
 DAMAGE_CLASSES = ["no-damage", "minor-damage", "major-damage", "destroyed"]
-
-
-def collate(batch):
-    import torch
-    xs = torch.from_numpy(np.stack([b[0] for b in batch])).float()
-    ys = torch.tensor([b[1] for b in batch], dtype=torch.long)
-    return xs, ys
 
 
 def precision_recall_f1(tp: int, fp: int, fn: int) -> tuple[float, float, float]:

@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import random
 
 import numpy as np
+from disaster_bench.data.dataset import collate
 
 
 # ---------------------------------------------------------------------------
@@ -75,6 +76,12 @@ LABEL_REMAP_CONFIGS: dict = {
         "filter_labels": {1, 2},                       # only 91 buildings
         "class_names":   ["minor-damage", "major-damage"],
     },
+    "fema3": {
+        "remap":         {0: 0, 1: 1, 2: 1, 3: 2},    # no-damage=0, minor+major=1 (damaged), destroyed=2
+        "n_classes":     3,
+        "filter_labels": None,                         # use all 8316 buildings
+        "class_names":   ["intact", "damaged", "destroyed"],
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -91,13 +98,6 @@ def seed_all(seed: int) -> None:
         _torch.cuda.manual_seed_all(seed)
     _torch.backends.cudnn.benchmark     = False
     _torch.backends.cudnn.deterministic = True
-
-
-def collate(batch):
-    import torch
-    xs = torch.from_numpy(np.stack([b[0] for b in batch])).float()
-    ys = torch.tensor([b[1] for b in batch], dtype=torch.long)
-    return xs, ys
 
 
 def _tta_predict(model, x_batch, n_views: int = 4, num_classes: int = 4):
@@ -966,13 +966,17 @@ def run(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     # Dataset integrity check (Step 3)
-    if not getattr(args, "skip_dataset_check", 0):
+    # Auto-skip when --buildings_csv is provided (new official protocol uses a different CSV
+    # than the one locked in dataset_manifest.json, so the SHA256 check would fail).
+    _using_buildings_csv = bool(getattr(args, "buildings_csv", None))
+    if not getattr(args, "skip_dataset_check", 0) and not _using_buildings_csv:
         _dataset_fields = _check_dataset_integrity(args)
     else:
-        print("[DatasetCheck] SKIPPED (--skip_dataset_check 1)")
+        reason = "--buildings_csv (official protocol)" if _using_buildings_csv else "--skip_dataset_check 1"
+        print(f"[DatasetCheck] SKIPPED ({reason})")
         _dataset_fields = {
             "dataset_version":        "unknown_check_skipped",
-            "dataset_buildings_csv":  None,
+            "dataset_buildings_csv":  getattr(args, "buildings_csv", None),
             "dataset_sha256":         None,
             "dataset_index_csv":      str(args.index_csv),
             "dataset_cv_folds_json":  None,
@@ -994,7 +998,27 @@ def run(args: argparse.Namespace) -> None:
     # -----------------------------------------------------------------------
     # Records
     # -----------------------------------------------------------------------
-    if args.model_type == "centroid_patch":
+    if getattr(args, "buildings_csv", None):
+        # Official protocol: load records directly from buildings_v2_official.csv.
+        # This skips build_crop_records() and avoids needing a single crops_dir.
+        import csv as _csv_mod
+        print(f"Loading records from buildings CSV: {args.buildings_csv}")
+        records = []
+        with open(args.buildings_csv, encoding="utf-8") as _bf:
+            for _row in _csv_mod.DictReader(_bf):
+                if _row.get("label", "") not in DAMAGE_CLASSES:
+                    continue  # skip un-classified or unknown labels
+                records.append({
+                    "tile_id":        _row["tile_id"],
+                    "uid":            _row.get("uid", ""),
+                    "pre_path":       _row["pre_path"],
+                    "post_path":      _row["post_path"],
+                    "label":          _row["label"],
+                    "label_idx":      int(_row["label_idx"]),
+                    "official_split": _row.get("official_split", "test"),
+                })
+        print(f"  Loaded {len(records)} buildings from CSV")
+    elif args.model_type == "centroid_patch":
         from disaster_bench.data.dataset import build_centroid_records
         print("Building centroid records from index...")
         records = build_centroid_records(args.index_csv)
@@ -1016,7 +1040,30 @@ def run(args: argparse.Namespace) -> None:
     def _disaster_id(tile_id: str) -> str:
         return tile_id.rsplit("_", 1)[0]
 
-    if args.train_disasters and args.val_disasters:
+    if getattr(args, "official_split", False) and getattr(args, "train_split_json", None):
+        # Official protocol: use fixed tile manifest (same val partition across all model seeds)
+        with open(args.train_split_json) as _f:
+            _manifest = json.load(_f)
+        _train_tile_ids = set(_manifest["train_tile_ids"])
+        _val_tile_ids   = set(_manifest["val_tile_ids"])
+
+        _train_pool = [r for r in records if r.get("official_split", "test") == "train"]
+        train_recs  = [r for r in _train_pool if r["tile_id"] in _train_tile_ids]
+        val_recs    = [r for r in _train_pool if r["tile_id"] in _val_tile_ids]
+
+        print(f"\nOfficial split — train_tiles={len(_train_tile_ids)}, val_tiles={len(_val_tile_ids)}")
+        print(f"  Train: {len(train_recs)} buildings")
+        print(f"  Val:   {len(val_recs)} buildings")
+        tr_dist = Counter(r["label"] for r in train_recs)
+        va_dist = Counter(r["label"] for r in val_recs)
+        print("  Train dist:", {cls: tr_dist.get(cls, 0) for cls in DAMAGE_CLASSES})
+        print("  Val   dist:", {cls: va_dist.get(cls, 0) for cls in DAMAGE_CLASSES})
+
+        # Log val support from manifest for cross-check
+        _mval = _manifest.get("val_class_support", {})
+        print(f"  Manifest val_support: {_mval}")
+
+    elif args.train_disasters and args.val_disasters:
         _train_dis = set(args.train_disasters.split(","))
         _val_dis   = set(args.val_disasters.split(","))
         train_recs = [r for r in records if _disaster_id(r["tile_id"]) in _train_dis]
@@ -1210,6 +1257,13 @@ def run(args: argparse.Namespace) -> None:
         # num_classes-class weights (4 by default; 2 for binary cascade stages)
         raw_w_np = _compute_class_weights(train_recs, num_classes,
                                            args.weight_mode, args.w_min, args.w_max)
+        # Optional per-class weight boosts (fema3 only: dmg=class1, dest=class2)
+        if args.damaged_weight != 1.0 and args.label_remap == "fema3":
+            raw_w_np = raw_w_np.copy(); raw_w_np[1] *= args.damaged_weight
+        if args.destroyed_weight != 1.0:
+            _dest_idx = 2 if args.label_remap == "fema3" else 3
+            if _dest_idx < num_classes:
+                raw_w_np = raw_w_np.copy(); raw_w_np[_dest_idx] *= args.destroyed_weight
         weights  = torch.from_numpy(raw_w_np).float()
         _wt_labels = (LABEL_REMAP_CONFIGS[args.label_remap]["class_names"]
                       if args.label_remap != "none" else DAMAGE_CLASSES)
@@ -1358,11 +1412,14 @@ def run(args: argparse.Namespace) -> None:
         criterion = criterion.to(device) if hasattr(criterion, 'to') else criterion
         print(f"Criterion: {args.loss}")
     elif args.weight_mode == "none":
-        criterion = torch.nn.CrossEntropyLoss()
+        criterion = torch.nn.CrossEntropyLoss(
+            label_smoothing=args.label_smoothing)
         print("Criterion: unweighted CrossEntropyLoss (weight_mode=none)")
     else:
         weights = weights.to(device)
-        criterion = torch.nn.CrossEntropyLoss(weight=weights)
+        criterion = torch.nn.CrossEntropyLoss(
+            weight=weights,
+            label_smoothing=args.label_smoothing)
     # Build optimizer — split param groups for ViT if encoder_lr_scale != 1.0
     if (hasattr(model, "encoder") and args.encoder_lr_scale != 1.0
             and not _enc_frozen and not args.freeze_epochs):
@@ -2332,6 +2389,20 @@ def run(args: argparse.Namespace) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description="Train damage classifier")
 
+    # Official protocol args (new)
+    p.add_argument("--buildings_csv", type=str, default=None,
+                   help="Path to buildings_v2_official.csv. When provided, records are loaded "
+                        "directly from this CSV (skips build_crop_records). Use with "
+                        "--official_split and --train_split_json.")
+    p.add_argument("--official_split", action="store_true",
+                   help="Activate official train/val split protocol. Requires --train_split_json. "
+                        "Loads train_tile_ids/val_tile_ids from manifest JSON; test tiles are "
+                        "never touched during training.")
+    p.add_argument("--train_split_json", type=str, default=None,
+                   help="Path to official train split manifest JSON "
+                        "(data/processed/official_train_split_seed42.json). "
+                        "Required when --official_split is set.")
+
     # Existing args (unchanged defaults)
     p.add_argument("--index_csv",    default="data/processed/index.csv")
     p.add_argument("--crops_dir",    default="data/processed/crops_oracle")
@@ -2436,6 +2507,12 @@ def main() -> None:
                    help="LDAM logit scale factor (default 30.0)")
     p.add_argument("--drw_start_epoch", type=int,   default=10,
                    help="DRW: epoch at which to switch to class-balanced weights (default 10)")
+    p.add_argument("--damaged_weight",  type=float, default=1.0,
+                   help="Extra multiplier on damaged-class loss weight for fema3 remap (default 1.0)")
+    p.add_argument("--destroyed_weight", type=float, default=1.0,
+                   help="Extra multiplier on destroyed-class loss weight (default 1.0)")
+    p.add_argument("--label_smoothing", type=float, default=0.0,
+                   help="Label smoothing epsilon for CrossEntropyLoss (default 0.0)")
 
     # Logit adjustment (Deliverable B)
     p.add_argument("--logit_adjust",       type=str, default="none",
@@ -2500,7 +2577,7 @@ def main() -> None:
 
     # Binary cascade label remap (new)
     p.add_argument("--label_remap", type=str, default="none",
-                   choices=["none", "s1_nodmg_vs_dmg", "s2_partial_vs_dest", "s3_minor_vs_major"],
+                   choices=["none", "s1_nodmg_vs_dmg", "s2_partial_vs_dest", "s3_minor_vs_major", "fema3"],
                    help="Predefined label remap for binary cascade stages. "
                         "Converts 4-class problem to binary and filters records accordingly. "
                         "(default none=4-class as before)")

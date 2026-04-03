@@ -28,6 +28,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
+from eval_utils import compute_metrics as _compute_metrics
 
 
 LABEL2IDX = {
@@ -37,24 +38,6 @@ LABEL2IDX = {
     "destroyed":    3,
 }
 IDX2LABEL = {v: k for k, v in LABEL2IDX.items()}
-
-
-# ---------------------------------------------------------------------------
-# Metrics
-# ---------------------------------------------------------------------------
-
-def _compute_metrics(preds: np.ndarray, labels: np.ndarray):
-    tp = defaultdict(int); fp = defaultdict(int); fn = defaultdict(int)
-    for pr, gt in zip(preds, labels):
-        if pr == gt: tp[gt] += 1
-        else: fp[pr] += 1; fn[gt] += 1
-    f1s, precs, recs = [], [], []
-    for c in range(4):
-        pr = tp[c]/(tp[c]+fp[c]) if tp[c]+fp[c] > 0 else 0.0
-        rc = tp[c]/(tp[c]+fn[c]) if tp[c]+fn[c] > 0 else 0.0
-        f1 = 2*pr*rc/(pr+rc) if pr+rc > 0 else 0.0
-        f1s.append(f1); precs.append(pr); recs.append(rc)
-    return f1s, float(np.mean(f1s)), precs, recs
 
 
 def _print_metrics(label: str, preds: np.ndarray, gts: np.ndarray):

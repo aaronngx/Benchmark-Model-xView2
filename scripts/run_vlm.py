@@ -196,9 +196,10 @@ def main() -> None:
                    help="Send 4 images to VLM: context crop + building-only masked crop "
                         "(pre and post for each). Requires shapely (already a dependency).")
     p.add_argument("--prompt_mode",    default="4class",
-                   choices=["4class", "minor_major"],
+                   choices=["4class", "minor_major", "indicators"],
                    help="Prompt mode: '4class' = full damage scale (default); "
-                        "'minor_major' = restricted minor-vs-major prompt for filtered candidates.")
+                        "'minor_major' = restricted minor-vs-major prompt for filtered candidates; "
+                        "'indicators' = 5-question binary indicator decomposition (Strategy D).")
     p.add_argument("--call_delay_s", type=float, default=2.0,
                    help="Seconds to sleep between VLM API calls to avoid rate limits (default 2.0)")
     p.add_argument("--resume",       action="store_true",
@@ -313,7 +314,11 @@ def main() -> None:
         "reasoning", "key_evidence", "considered_classes",
         "destroyed_gate_passed", "why_not_destroyed", "why_destroyed",
         "major_gate_passed", "why_major", "why_not_major",
-        "confidence", "latency_ms", "tokens_used", "model",
+        "confidence",
+        # Indicator mode columns (Strategy D)
+        "roof_over_half_missing", "wall_collapse_visible",
+        "footprint_still_standing", "interior_exposed", "severity_assessment",
+        "latency_ms", "tokens_used", "model",
         "parse_error", "filter_applied",
     ]
 
@@ -449,7 +454,8 @@ def main() -> None:
         if args.call_delay_s > 0:
             time.sleep(args.call_delay_s)
 
-        _use_mm = (args.prompt_mode == "minor_major")
+        _use_mm  = (args.prompt_mode == "minor_major")
+        _use_ind = (args.prompt_mode == "indicators")
         try:
             result = vlm.classify(
                 pre_crop, post_crop,
@@ -458,6 +464,7 @@ def main() -> None:
                 grounded=False,
                 geometry=None,
                 minor_major=_use_mm,
+                indicators=_use_ind,
             )
         except Exception as e:
             print(f"  WARN: VLM call failed for {uid}: {e}")
@@ -482,6 +489,12 @@ def main() -> None:
             "why_major":          result.get("why_major", ""),
             "why_not_major":      result.get("why_not_major", ""),
             "confidence":         result.get("confidence", ""),
+            # Indicator mode fields (empty for non-indicator runs)
+            "roof_over_half_missing":   result.get("roof_over_half_missing", ""),
+            "wall_collapse_visible":    result.get("wall_collapse_visible", ""),
+            "footprint_still_standing": result.get("footprint_still_standing", ""),
+            "interior_exposed":         result.get("interior_exposed", ""),
+            "severity_assessment":      result.get("severity_assessment", ""),
             "latency_ms":         round(result.get("latency_ms", 0), 1),
             "tokens_used":        result.get("tokens_used", 0),
             "model":              args.model,

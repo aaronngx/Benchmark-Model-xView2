@@ -47,7 +47,7 @@ def main() -> None:
         print("torch not installed", file=sys.stderr)
         sys.exit(1)
 
-    from disaster_bench.data.dataset import build_crop_records, CropDataset, train_val_split
+    from disaster_bench.data.dataset import build_crop_records, CropDataset, train_val_split, collate
     from disaster_bench.models.damage.classifiers import build_classifier
 
     # ------------------------------------------------------------------ data
@@ -60,11 +60,6 @@ def main() -> None:
     ordered = all_records
     splits = ["train" if (r["tile_id"], r["uid"]) in train_set else "val"
               for r in ordered]
-
-    def collate(batch):
-        xs = torch.from_numpy(np.stack([b[0] for b in batch])).float()
-        ys = torch.tensor([b[1] for b in batch], dtype=torch.long)
-        return xs, ys
 
     ds = CropDataset(ordered, size=args.size, augment=False, preload=True)
     loader = DataLoader(ds, batch_size=args.batch, shuffle=False,

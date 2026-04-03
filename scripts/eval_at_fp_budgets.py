@@ -155,7 +155,7 @@ def eval_checkpoint(
     """Load best.pt, run forward pass on val set, return rows."""
     import torch
     from torch.utils.data import DataLoader
-    from disaster_bench.data.dataset import CropDataset
+    from disaster_bench.data.dataset import CropDataset, collate
     from disaster_bench.models.damage.classifiers import build_classifier
 
     # Find checkpoint — try several candidate paths
@@ -197,11 +197,6 @@ def eval_checkpoint(
     model = build_classifier(model_type_ckpt, num_classes=4).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
-
-    def collate(batch):
-        xs = torch.from_numpy(np.stack([b[0] for b in batch])).float()
-        ys = torch.tensor([b[1] for b in batch], dtype=torch.long)
-        return xs, ys
 
     ds = CropDataset(val_recs, size=size, augment=False, preload=True)
     loader = DataLoader(ds, batch_size=64, shuffle=False,

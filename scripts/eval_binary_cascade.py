@@ -40,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import numpy as np
+from eval_utils import compute_metrics as _compute_metrics
 
 
 # ---------------------------------------------------------------------------
@@ -70,24 +71,6 @@ def _infer_probs(model, loader, device) -> np.ndarray:
             all_probs.append(probs)
     return np.concatenate(all_probs, axis=0)
 
-
-def _compute_metrics(preds, labels, num_classes=4):
-    """Return (f1s, macro_f1, precs, recs) per class."""
-    from collections import defaultdict
-    tp = defaultdict(int); fp = defaultdict(int); fn = defaultdict(int)
-    for p, t in zip(preds, labels):
-        if p == t:
-            tp[t] += 1
-        else:
-            fp[p] += 1
-            fn[t] += 1
-    f1s, precs, recs = [], [], []
-    for c in range(num_classes):
-        pr = tp[c] / (tp[c] + fp[c]) if (tp[c] + fp[c]) > 0 else 0.0
-        rc = tp[c] / (tp[c] + fn[c]) if (tp[c] + fn[c]) > 0 else 0.0
-        f1 = 2 * pr * rc / (pr + rc) if (pr + rc) > 0 else 0.0
-        f1s.append(f1); precs.append(pr); recs.append(rc)
-    return f1s, float(np.mean(f1s)), precs, recs
 
 
 def _cascade_predict(p_s1, p_s2, p_s3, s1_thr, s2_thr, s3_thr) -> np.ndarray:

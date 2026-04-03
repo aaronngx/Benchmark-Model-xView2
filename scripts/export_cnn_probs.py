@@ -54,7 +54,7 @@ def _infer_probs(model, loader, device) -> np.ndarray:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Export CNN softmax probs for val split")
+    p = argparse.ArgumentParser(description="Export CNN softmax probs for val or test split")
     p.add_argument("--ckpts", nargs="+", required=True,
                    help="One or more checkpoint paths (averaged)")
     p.add_argument("--out_csv", default="reports/fusion/cnn_probs.csv")
@@ -65,6 +65,17 @@ def main() -> None:
     p.add_argument("--size",       type=int, default=128)
     p.add_argument("--batch",      type=int, default=64)
     p.add_argument("--device",     default=None)
+    # Official protocol args
+    p.add_argument(
+        "--split", choices=["train_val", "test"], default=None,
+        help="When using official protocol: 'train_val' to export probs on the val partition "
+             "(for fusion tuning), or 'test' to export probs on official test tiles "
+             "(for final application). Requires --buildings_csv + --train_split_json.",
+    )
+    p.add_argument("--buildings_csv", default=None,
+                   help="Path to buildings_v2_official.csv (official protocol)")
+    p.add_argument("--train_split_json", default=None,
+                   help="Path to official_train_split_seed42.json (required when --split train_val)")
     args = p.parse_args()
 
     import torch
@@ -76,12 +87,51 @@ def main() -> None:
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
-    # Build val split
-    print("Building crop records...")
-    records = build_crop_records(args.index_csv, args.crops_dir)
-    print(f"  Total: {len(records)} buildings")
-    _, val_recs = train_val_split(records, val_fraction=args.val_fraction, seed=args.seed)
-    print(f"  Val:   {len(val_recs)} buildings")
+    # -----------------------------------------------------------------------
+    # Build val records — official protocol or legacy
+    # -----------------------------------------------------------------------
+    if args.split is not None and args.buildings_csv:
+        # Official protocol: load from buildings CSV and filter by split/manifest
+        import csv as _csv_mod
+        import json as _json_mod
+        DAMAGE_CLASSES_SET = {"no-damage", "minor-damage", "major-damage", "destroyed"}
+        print(f"Official protocol: split={args.split}, buildings_csv={args.buildings_csv}")
+        all_recs = []
+        with open(args.buildings_csv, encoding="utf-8") as _bf:
+            for _row in _csv_mod.DictReader(_bf):
+                if _row.get("label", "") not in DAMAGE_CLASSES_SET:
+                    continue
+                all_recs.append({
+                    "tile_id":        _row["tile_id"],
+                    "uid":            _row.get("uid", ""),
+                    "pre_path":       _row["pre_path"],
+                    "post_path":      _row["post_path"],
+                    "label":          _row["label"],
+                    "label_idx":      int(_row["label_idx"]),
+                    "official_split": _row.get("official_split", "test"),
+                })
+
+        if args.split == "train_val":
+            if not args.train_split_json:
+                print("ERROR: --train_split_json required when --split train_val", file=__import__("sys").stderr)
+                __import__("sys").exit(1)
+            with open(args.train_split_json) as _f:
+                _manifest = _json_mod.load(_f)
+            _val_tile_ids = set(_manifest["val_tile_ids"])
+            val_recs = [r for r in all_recs
+                        if r.get("official_split", "train") == "train" and r["tile_id"] in _val_tile_ids]
+            print(f"  train_val split: {len(val_recs)} buildings in val tiles")
+        else:  # test
+            val_recs = [r for r in all_recs if r.get("official_split", "test") == "test"]
+            print(f"  test split: {len(val_recs)} buildings")
+
+    else:
+        # Legacy protocol: build_crop_records + train_val_split
+        print("Building crop records (legacy protocol)...")
+        records = build_crop_records(args.index_csv, args.crops_dir)
+        print(f"  Total: {len(records)} buildings")
+        _, val_recs = train_val_split(records, val_fraction=args.val_fraction, seed=args.seed)
+        print(f"  Val:   {len(val_recs)} buildings")
 
     # DataLoader
     ds = CropDataset(val_recs, size=args.size, augment=False, preload=True)

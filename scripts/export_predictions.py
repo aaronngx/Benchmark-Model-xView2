@@ -59,7 +59,7 @@ def main() -> None:
         print("torch not installed", file=sys.stderr)
         sys.exit(1)
 
-    from disaster_bench.data.dataset import build_crop_records, CropDataset
+    from disaster_bench.data.dataset import build_crop_records, CropDataset, collate
 
     # Load all records and filter to the held-out disaster
     all_records = build_crop_records(args.index_csv, args.crops_dir)
@@ -75,11 +75,6 @@ def main() -> None:
           f"{len({r['tile_id'] for r in records})} tiles")
 
     # Dataset + loader
-    def collate(batch):
-        xs = torch.from_numpy(np.stack([b[0] for b in batch])).float()
-        ys = torch.tensor([b[1] for b in batch], dtype=torch.long)
-        return xs, ys
-
     ds = CropDataset(records, size=args.size, augment=False, preload=True)
     loader = DataLoader(ds, batch_size=args.batch, shuffle=False,
                         collate_fn=collate, num_workers=0)

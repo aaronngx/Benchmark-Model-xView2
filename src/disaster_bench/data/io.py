@@ -19,12 +19,14 @@ SCOPE_DISASTERS: set[str] = {"socal-fire", "santa-rosa-wildfire"}
 def scan_dataset(
     dataset_root: str | Path,
     filter_disasters: set[str] | None = SCOPE_DISASTERS,
+    split: str = "test",
 ) -> list[dict[str, str]]:
     """
     Scan dataset_root for label JSONs (e.g. *_post_disaster.json).
     filter_disasters: set of allowed disaster names read from JSON metadata.
         Defaults to SCOPE_DISASTERS (socal-fire only). Pass None to disable filter.
-    Return list of rows: tile_id, pre_path, post_path, label_json_path, target_path, disaster.
+    split: value written to the 'official_split' column for all rows from this root.
+    Return list of rows: tile_id, official_split, pre_path, post_path, label_json_path, target_path, disaster.
     """
     root = Path(dataset_root).resolve()
     if not root.is_dir():
@@ -73,6 +75,7 @@ def scan_dataset(
         rows.append({
             "tile_id": tile_id,
             "disaster": disaster,
+            "official_split": split,
             "pre_path": str(pre_path) if pre_path else "",
             "post_path": str(post_path) if post_path else "",
             "label_json_path": str(label_path.resolve()),
