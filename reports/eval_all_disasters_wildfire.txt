@@ -1,0 +1,32 @@
+========================================================================
+Model : All-Disasters Model (seed 1 only, TTA-4)
+N     : 8316  |  Val distribution: no-damage=6805  minor-damage=47  major-damage=44  destroyed=1420
+========================================================================
+
+OVERVIEW
+  Accuracy         : 0.9333  (NOTE: misleading for imbalanced data — use Macro F1)
+  Macro F1         : 0.5314  (equal weight per class regardless of support)
+  ROC-AUC (macro)  : 0.9349  (class separability across all thresholds, one-vs-rest)
+
+PER-CLASS METRICS
+  Class               Precision   Recall       F1   ROC-AUC    PR-AUC  Support
+  ----------------------------------------------------------------------------
+  no-damage              0.9902   0.9339   0.9612    0.9877    0.9970     6805
+  minor-damage           0.0938   0.1277   0.1081    0.8788    0.0616       47
+  major-damage           0.1731   0.2045   0.1875    0.8796    0.0718       44
+  destroyed              0.7806   0.9796   0.8688    0.9935    0.9716     1420
+
+MINORITY CLASS FOCUS  (the metrics that matter most for damage detection)
+  minor-damage  precision=0.0938  recall=0.1277  F1=0.1081  PR-AUC=0.0616
+  major-damage  precision=0.1731  recall=0.2045  F1=0.1875  PR-AUC=0.0718
+
+  Why PR-AUC matters here: ROC-AUC can be optimistic when negatives vastly
+  outnumber positives. PR-AUC directly measures precision vs recall trade-off
+  and is much lower when a model sparsely detects rare classes correctly.
+
+CONFUSION MATRIX  (rows = true class, cols = predicted class)
+                     no-damage minor-dam major-dam destroyed
+  no-damage               6355        52        40       358
+  minor-damage              31         6         2         8
+  major-damage               8         2         9        25
+  destroyed                 24         4         1      1391

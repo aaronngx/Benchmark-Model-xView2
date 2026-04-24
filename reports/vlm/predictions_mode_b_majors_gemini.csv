@@ -1,0 +1,1 @@
+tile_id,uid,gt_label,pred_label,reasoning,key_evidence,considered_classes,destroyed_gate_passed,why_not_destroyed,why_destroyed,major_gate_passed,why_major,why_not_major,confidence,roof_over_half_missing,wall_collapse_visible,footprint_still_standing,interior_exposed,severity_assessment,latency_ms,tokens_used,model,parse_error,filter_applied

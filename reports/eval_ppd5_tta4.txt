@@ -1,0 +1,32 @@
+========================================================================
+Model : PrePostDiffCNN 9-ch 192px TTA-4
+N     : 8316  |  Val distribution: no-damage=6805  minor-damage=47  major-damage=44  destroyed=1420
+========================================================================
+
+OVERVIEW
+  Accuracy         : 0.9392  (NOTE: misleading for imbalanced data — use Macro F1)
+  Macro F1         : 0.7615  (equal weight per class regardless of support)
+  ROC-AUC (macro)  : 0.9708  (class separability across all thresholds, one-vs-rest)
+
+PER-CLASS METRICS
+  Class               Precision   Recall       F1   ROC-AUC    PR-AUC  Support
+  ----------------------------------------------------------------------------
+  no-damage              0.9936   0.9340   0.9629    0.9903    0.9976     6805
+  minor-damage           0.3605   0.6596   0.4662    0.9154    0.5418       47
+  major-damage           0.6500   0.8864   0.7500    0.9859    0.8633       44
+  destroyed              0.7806   0.9746   0.8669    0.9919    0.9670     1420
+
+MINORITY CLASS FOCUS  (the metrics that matter most for damage detection)
+  minor-damage  precision=0.3605  recall=0.6596  F1=0.4662  PR-AUC=0.5418
+  major-damage  precision=0.6500  recall=0.8864  F1=0.7500  PR-AUC=0.8633
+
+  Why PR-AUC matters here: ROC-AUC can be optimistic when negatives vastly
+  outnumber positives. PR-AUC directly measures precision vs recall trade-off
+  and is much lower when a model sparsely detects rare classes correctly.
+
+CONFUSION MATRIX  (rows = true class, cols = predicted class)
+                     no-damage minor-dam major-dam destroyed
+  no-damage               6356        51        19       379
+  minor-damage              10        31         0         6
+  major-damage               1         0        39         4
+  destroyed                 30         4         2      1384

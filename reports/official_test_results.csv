@@ -1,0 +1,5 @@
+run,ckpt,macro_f1,f1_no,f1_minor,f1_major,f1_dest,prec_minor,rec_minor,prec_major,rec_major,support_no,support_minor,support_major,support_dest
+official_s1,models\official_s1\best.pt,0.4033,0.8861,0.0,0.0183,0.7087,0.0,0.0,0.0102,0.0909,6805,47,44,1420
+official_s2,models\official_s2\best.pt,0.3891,0.8574,0.0291,0.0045,0.6655,0.0189,0.0638,0.0025,0.0227,6805,47,44,1420
+official_s3,models\official_s3\best.pt,0.411,0.9047,0.0137,0.0148,0.7109,0.0101,0.0213,0.011,0.0227,6805,47,44,1420
+ensemble,average_softmax,0.4156,0.9094,0.0,0.0175,0.7356,0.0,0.0,0.0108,0.0455,6805,47,44,1420

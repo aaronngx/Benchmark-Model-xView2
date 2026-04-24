@@ -198,6 +198,38 @@ class LDAMLoss(nn.Module):
         return F.cross_entropy(output, targets, weight=weight)
 
 
+class ConfusionLoss(nn.Module):
+    """
+    Pairwise confusion penalty: pushes minor-damage features away from no-damage
+    features in the batch. Addresses direct minor<->no-damage representation overlap.
+
+    For each minor sample i, penalizes when its L2-normalized feature is too close
+    to the mean normalized no-damage feature in the batch:
+        L = mean_i max(0, margin - ||norm(f_minor_i) - mean(norm(f_nodmg))||_2)
+
+    Returns 0 (with gradient) if the batch has no minor or no no-damage samples.
+    margin is in L2-normalized space; max possible distance = 2.0 (antipodal unit vectors).
+    """
+    def __init__(self, margin: float = 1.0) -> None:
+        super().__init__()
+        self.margin = margin
+
+    def forward(self, features: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        minor_mask = (labels == 1)
+        nodmg_mask = (labels == 0)
+
+        if minor_mask.sum() == 0 or nodmg_mask.sum() == 0:
+            return features.sum() * 0.0  # differentiable zero
+
+        f_norm     = F.normalize(features, dim=1)            # (B, D)
+        f_minor    = f_norm[minor_mask]                      # (n_minor, D)
+        f_nodmg    = f_norm[nodmg_mask]                      # (n_nodmg, D)
+        mean_nodmg = f_nodmg.mean(dim=0, keepdim=True)       # (1, D)
+
+        dists = torch.norm(f_minor - mean_nodmg, dim=1)      # (n_minor,)
+        return torch.clamp(self.margin - dists, min=0.0).mean()
+
+
 # ---------------------------------------------------------------------------
 # Loss factory
 # ---------------------------------------------------------------------------

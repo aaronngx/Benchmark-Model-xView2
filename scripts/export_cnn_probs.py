@@ -40,16 +40,45 @@ def _load_model(ckpt_path: str, device):
     return model
 
 
-def _infer_probs(model, loader, device) -> np.ndarray:
-    """Run inference; return softmax probabilities (N, 4)."""
+def _infer_probs(model, loader, device, tta: int = 0) -> np.ndarray:
+    """Run inference; return softmax probabilities (N, 4).
+
+    tta=0: standard single-pass inference.
+    tta=4: average over 4 rotations (0°, 90°, 180°, 270°).
+    tta=8: average over 4 rotations × hflip (8 views).
+
+    Supports PrePostDiffCNN (9-channel): loader always yields 6-channel tensors
+    from CropDataset; if the model expects 9 channels, from_six_channel() is
+    applied on the fly before each forward pass.
+    """
     import torch
+    from disaster_bench.models.damage.classifiers import PrePostDiffCNN
+    _is_ppd = isinstance(model, PrePostDiffCNN)
+
+    def _maybe_ppd(t):
+        return PrePostDiffCNN.from_six_channel(t) if _is_ppd else t
+
     all_probs = []
     with torch.no_grad():
         for x, _ in loader:
             x = x.to(device)
-            logits = model(x)
-            probs = torch.softmax(logits, dim=1).cpu().numpy()
-            all_probs.append(probs)
+            if tta == 0:
+                probs = torch.softmax(model(_maybe_ppd(x)), dim=1)
+            else:
+                n_views = tta
+                num_classes = 4
+                probs_sum = torch.zeros(x.size(0), num_classes, device=device)
+                count = 0
+                for k in range(4):
+                    x_rot = torch.rot90(x, k, dims=[2, 3])
+                    views = [x_rot]
+                    if n_views == 8:
+                        views.append(torch.flip(x_rot, dims=[3]))
+                    for v in views:
+                        probs_sum += torch.softmax(model(_maybe_ppd(v)), dim=1)
+                        count += 1
+                probs = probs_sum / count
+            all_probs.append(probs.cpu().numpy())
     return np.concatenate(all_probs, axis=0)
 
 
@@ -64,6 +93,8 @@ def main() -> None:
     p.add_argument("--val_fraction", type=float, default=0.2)
     p.add_argument("--size",       type=int, default=128)
     p.add_argument("--batch",      type=int, default=64)
+    p.add_argument("--tta",        type=int, choices=[0, 4, 8], default=0,
+                   help="Test-time augmentation views (0=off, 4=rotations, 8=rot+flip)")
     p.add_argument("--device",     default=None)
     # Official protocol args
     p.add_argument(
@@ -76,6 +107,8 @@ def main() -> None:
                    help="Path to buildings_v2_official.csv (official protocol)")
     p.add_argument("--train_split_json", default=None,
                    help="Path to official_train_split_seed42.json (required when --split train_val)")
+    p.add_argument("--no_preload", action="store_true",
+                   help="Disable RAM preloading of crops (required for large datasets)")
     args = p.parse_args()
 
     import torch
@@ -134,7 +167,7 @@ def main() -> None:
         print(f"  Val:   {len(val_recs)} buildings")
 
     # DataLoader
-    ds = CropDataset(val_recs, size=args.size, augment=False, preload=True)
+    ds = CropDataset(val_recs, size=args.size, augment=False, preload=not getattr(args, "no_preload", False))
     loader = DataLoader(
         ds, batch_size=args.batch, shuffle=False, num_workers=0,
         collate_fn=lambda batch: (
@@ -148,7 +181,7 @@ def main() -> None:
     for ckpt_path in args.ckpts:
         print(f"  Loading: {ckpt_path}")
         model = _load_model(ckpt_path, device)
-        probs = _infer_probs(model, loader, device)   # (N, 4)
+        probs = _infer_probs(model, loader, device, tta=args.tta)   # (N, 4)
         all_seed_probs.append(probs)
         del model
 

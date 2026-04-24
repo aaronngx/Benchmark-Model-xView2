@@ -1,0 +1,32 @@
+========================================================================
+Model : 5-Wildfire 256px (3-seed TTA-4)
+N     : 8316  |  Val distribution: no-damage=6805  minor-damage=47  major-damage=44  destroyed=1420
+========================================================================
+
+OVERVIEW
+  Accuracy         : 0.9339  (NOTE: misleading for imbalanced data — use Macro F1)
+  Macro F1         : 0.6897  (equal weight per class regardless of support)
+  ROC-AUC (macro)  : 0.9624  (class separability across all thresholds, one-vs-rest)
+
+PER-CLASS METRICS
+  Class               Precision   Recall       F1   ROC-AUC    PR-AUC  Support
+  ----------------------------------------------------------------------------
+  no-damage              0.9926   0.9308   0.9607    0.9888    0.9972     6805
+  minor-damage           0.2148   0.6170   0.3187    0.9085    0.5229       47
+  major-damage           0.4643   0.8864   0.6094    0.9627    0.7206       44
+  destroyed              0.7949   0.9606   0.8699    0.9898    0.9639     1420
+
+MINORITY CLASS FOCUS  (the metrics that matter most for damage detection)
+  minor-damage  precision=0.2148  recall=0.6170  F1=0.3187  PR-AUC=0.5229
+  major-damage  precision=0.4643  recall=0.8864  F1=0.6094  PR-AUC=0.7206
+
+  Why PR-AUC matters here: ROC-AUC can be optimistic when negatives vastly
+  outnumber positives. PR-AUC directly measures precision vs recall trade-off
+  and is much lower when a model sparsely detects rare classes correctly.
+
+CONFUSION MATRIX  (rows = true class, cols = predicted class)
+                     no-damage minor-dam major-dam destroyed
+  no-damage               6334        97        31       343
+  minor-damage              13        29         0         5
+  major-damage               1         0        39         4
+  destroyed                 33         9        14      1364

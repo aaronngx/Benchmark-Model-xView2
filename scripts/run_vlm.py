@@ -153,14 +153,28 @@ def resize_crop(crop: np.ndarray, size: int) -> np.ndarray:
     return np.array(img)
 
 
+def apply_clahe(crop: np.ndarray, clip_limit: float = 2.0, tile_grid: int = 4) -> np.ndarray:
+    """
+    Apply CLAHE (Contrast Limited Adaptive Histogram Equalization) to a crop.
+    Operates on the L channel in LAB color space to preserve color hue.
+    Returns (H, W, 3) uint8.
+    """
+    import cv2
+    lab = cv2.cvtColor(crop, cv2.COLOR_RGB2LAB)
+    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(tile_grid, tile_grid))
+    lab[..., 0] = clahe.apply(lab[..., 0])
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 def main() -> None:
     p = argparse.ArgumentParser(description="VLM damage classification from JSON pixel boundaries")
-    p.add_argument("--model",      default="openai/gpt-4o-mini",
-                   help="GitHub Models namespaced model ID (default: openai/gpt-4o-mini)")
+    p.add_argument("--model",      default="gpt-4o",
+                   help="OpenAI model ID (default: gpt-4o). Requires OPENAI_API_KEY in .env. "
+                        "Use 'ollama/<model>' for local inference.")
     p.add_argument("--index_csv",  default="data/processed/index.csv",
                    help="Full index CSV (used when --sample_csv is not set)")
     p.add_argument("--sample_csv", default=None,
@@ -196,10 +210,12 @@ def main() -> None:
                    help="Send 4 images to VLM: context crop + building-only masked crop "
                         "(pre and post for each). Requires shapely (already a dependency).")
     p.add_argument("--prompt_mode",    default="4class",
-                   choices=["4class", "minor_major", "indicators"],
+                   choices=["4class", "minor_major", "indicators", "boundary_v1"],
                    help="Prompt mode: '4class' = full damage scale (default); "
                         "'minor_major' = restricted minor-vs-major prompt for filtered candidates; "
-                        "'indicators' = 5-question binary indicator decomposition (Strategy D).")
+                        "'indicators' = 5-question binary indicator decomposition (Strategy D); "
+                        "'boundary_v1' = V1 boundary judge (structured boundary questions, "
+                        "outputs damage_visible/structure_coherent/severity fields).")
     p.add_argument("--call_delay_s", type=float, default=2.0,
                    help="Seconds to sleep between VLM API calls to avoid rate limits (default 2.0)")
     p.add_argument("--resume",       action="store_true",
@@ -209,6 +225,18 @@ def main() -> None:
                    help="File of building IDs to process (one 'tile_id:uid' per line, or CSV with "
                         "building_id column). When set, only these buildings are sent to the VLM. "
                         "Use select_vlm_candidates.py to generate this file.")
+    p.add_argument("--diff_overlay", action="store_true",
+                   help="Send a pixel-difference heatmap (|post - pre| * amplify) as a 3rd image "
+                        "to help the VLM localize structural change. Not compatible with --masked_crops.")
+    p.add_argument("--diff_amplify", type=int, default=4,
+                   help="Amplification factor for the diff overlay (default 4). Higher = more contrast.")
+    p.add_argument("--post_clahe", action="store_true",
+                   help="Apply CLAHE contrast enhancement to the post-disaster crop before sending "
+                        "to the VLM. Uses LAB color space (clipLimit=2.0, tileGridSize=4x4).")
+    p.add_argument("--cnn_probs_csv", default=None,
+                   help="CSV with per-building CNN softmax probs (columns: uid, p_nodmg, p_minor, "
+                        "p_major, p_dest). When set, injects CNN reference probabilities into the "
+                        "VLM prompt as a calibration prior (Exp 3).")
     args = p.parse_args()
 
     # Auto-name output CSV from model id if not specified
@@ -250,9 +278,28 @@ def main() -> None:
     print(f"Prefilter:    {args.prefilter}")
     print(f"Prompt mode:  {args.prompt_mode}")
     print(f"Masked crops: {args.masked_crops}")
+    print(f"Diff overlay: {args.diff_overlay}{f'  (amplify={args.diff_amplify}x)' if args.diff_overlay else ''}")
+    print(f"Post CLAHE:   {args.post_clahe}")
+    print(f"CNN probs:    {args.cnn_probs_csv or 'none'}")
     print(f"VLM size:     {args.vlm_size}px {'(natural)' if args.vlm_size == 0 else ''}")
     print(f"Max crops:    {args.max_crops or 'unlimited'}")
     print(f"Out CSV:      {args.out_csv}")
+
+    # ---------------------------------------------------------------------------
+    # Load CNN probs lookup (Exp 3: inject as calibration prior into VLM prompt)
+    # ---------------------------------------------------------------------------
+    _cnn_probs_lookup: dict[str, dict] = {}
+    if args.cnn_probs_csv:
+        import csv as _csv_cnn
+        with open(args.cnn_probs_csv, encoding="utf-8") as _f:
+            for _row in _csv_cnn.DictReader(_f):
+                _cnn_probs_lookup[_row["uid"]] = {
+                    "p_nodmg": float(_row["p_nodmg"]),
+                    "p_minor": float(_row["p_minor"]),
+                    "p_major": float(_row["p_major"]),
+                    "p_dest":  float(_row["p_dest"]),
+                }
+        print(f"CNN probs loaded: {len(_cnn_probs_lookup)} buildings from {args.cnn_probs_csv}")
 
     # ---------------------------------------------------------------------------
     # Load pre-filter assets
@@ -318,6 +365,11 @@ def main() -> None:
         # Indicator mode columns (Strategy D)
         "roof_over_half_missing", "wall_collapse_visible",
         "footprint_still_standing", "interior_exposed", "severity_assessment",
+        # Boundary V1 mode columns
+        "damage_visible_on_building", "structure_still_coherent", "severity_if_damaged",
+        "abstain", "confidence_band",
+        "ev_roof_damage_visible", "ev_building_outline_discernible",
+        "ev_change_localized_to_building", "ev_surroundings_only_change",
         "latency_ms", "tokens_used", "model",
         "parse_error", "filter_applied",
     ]
@@ -451,20 +503,37 @@ def main() -> None:
                 pre_masked_crop  = resize_crop(pre_masked_crop,  args.vlm_size)
                 post_masked_crop = resize_crop(post_masked_crop, args.vlm_size)
 
+        # Apply CLAHE to post crop only (pre must stay natural for comparison)
+        if args.post_clahe:
+            post_crop = apply_clahe(post_crop)
+            if post_masked_crop is not None:
+                post_masked_crop = apply_clahe(post_masked_crop)
+
+        # Compute pixel-difference heatmap (requires same-size pre/post)
+        diff_crop = None
+        if args.diff_overlay and not args.masked_crops:
+            from disaster_bench.models.damage.vlm_wrapper import make_diff_overlay
+            diff_crop = make_diff_overlay(pre_crop, post_crop, amplify=args.diff_amplify)
+
         if args.call_delay_s > 0:
             time.sleep(args.call_delay_s)
 
         _use_mm  = (args.prompt_mode == "minor_major")
         _use_ind = (args.prompt_mode == "indicators")
+        _use_bv1 = (args.prompt_mode == "boundary_v1")
+        _cnn_probs = _cnn_probs_lookup.get(uid) if _cnn_probs_lookup else None
         try:
             result = vlm.classify(
                 pre_crop, post_crop,
                 pre_masked=pre_masked_crop,
                 post_masked=post_masked_crop,
+                diff_img=diff_crop,
                 grounded=False,
                 geometry=None,
                 minor_major=_use_mm,
                 indicators=_use_ind,
+                boundary_v1=_use_bv1,
+                cnn_probs=_cnn_probs,
             )
         except Exception as e:
             print(f"  WARN: VLM call failed for {uid}: {e}")
@@ -478,7 +547,7 @@ def main() -> None:
             "tile_id":            tile_id,
             "uid":                uid,
             "gt_label":           gt_label,       # ground truth — eval only, never sent to VLM
-            "pred_label":         result.get("damage_level", "no-damage"),
+            "pred_label":         result.get("damage_level", "") if not _use_bv1 else "",
             "reasoning":          result.get("reasoning", "")[:200],
             "key_evidence":       result.get("key_evidence", ""),
             "considered_classes": result.get("considered_classes", ""),
@@ -495,6 +564,16 @@ def main() -> None:
             "footprint_still_standing": result.get("footprint_still_standing", ""),
             "interior_exposed":         result.get("interior_exposed", ""),
             "severity_assessment":      result.get("severity_assessment", ""),
+            # Boundary V1 fields (empty for non-boundary_v1 runs)
+            "damage_visible_on_building":      result.get("damage_visible_on_building", ""),
+            "structure_still_coherent":        result.get("structure_still_coherent", ""),
+            "severity_if_damaged":             result.get("severity_if_damaged", ""),
+            "abstain":                         result.get("abstain", ""),
+            "confidence_band":                 result.get("confidence_band", ""),
+            "ev_roof_damage_visible":          result.get("ev_roof_damage_visible", ""),
+            "ev_building_outline_discernible": result.get("ev_building_outline_discernible", ""),
+            "ev_change_localized_to_building": result.get("ev_change_localized_to_building", ""),
+            "ev_surroundings_only_change":     result.get("ev_surroundings_only_change", ""),
             "latency_ms":         round(result.get("latency_ms", 0), 1),
             "tokens_used":        result.get("tokens_used", 0),
             "model":              args.model,
@@ -506,8 +585,14 @@ def main() -> None:
         _csv_file.flush()
 
         if n_done % 10 == 0 or n_done == 1:
+            if _use_bv1:
+                _pred_disp = (f"dmg={result.get('damage_visible_on_building','?')[:3]} "
+                              f"coh={result.get('structure_still_coherent','?')[:3]} "
+                              f"sev={result.get('severity_if_damaged','?')[:5]}")
+            else:
+                _pred_disp = f"pred={result.get('damage_level','?'):<14}"
             print(f"  [{n_done}] {tile_id[-24:]}/{uid[:8]}  "
-                  f"pred={result.get('damage_level'):<14} "
+                  f"{_pred_disp}  "
                   f"gt={gt_label:<14} "
                   f"lat={result.get('latency_ms', 0):.0f}ms  "
                   f"tokens={total_tokens}")

@@ -1096,6 +1096,37 @@ def run(args: argparse.Namespace) -> None:
         print(f"\nTrain: {len(train_recs)}  Val: {len(val_recs)}")
 
     # -----------------------------------------------------------------------
+    # Extra training data injection (--extra_train_csv)
+    # Appends additional buildings to train_recs only; val_recs unchanged.
+    # Only rows with official_split=train (or missing) are loaded.
+    # -----------------------------------------------------------------------
+    if getattr(args, "extra_train_csv", None):
+        import csv as _csv_mod
+        _LABEL2IDX = {c: i for i, c in enumerate(DAMAGE_CLASSES)}
+        _extra_recs: list[dict] = []
+        with open(args.extra_train_csv, encoding="utf-8") as _ef:
+            for _row in _csv_mod.DictReader(_ef):
+                if _row.get("official_split", "train") != "train":
+                    continue
+                _lbl = _row.get("label", "")
+                if _lbl not in _LABEL2IDX:
+                    continue
+                _extra_recs.append({
+                    "tile_id":   _row["tile_id"],
+                    "uid":       _row.get("uid", ""),
+                    "pre_path":  _row["pre_path"],
+                    "post_path": _row["post_path"],
+                    "label":     _lbl,
+                    "label_idx": int(_row["label_idx"]),
+                })
+        _before = len(train_recs)
+        train_recs = train_recs + _extra_recs
+        _extra_dist = Counter(r["label"] for r in _extra_recs)
+        print(f"\n[extra_train_csv] Injected {len(_extra_recs)} buildings from {args.extra_train_csv}")
+        print(f"  Train: {_before} -> {len(train_recs)}")
+        print(f"  Extra dist: {dict(_extra_dist)}")
+
+    # -----------------------------------------------------------------------
     # Nested CV: further split outer-train tiles into train_fit + calib
     # outer_test_recs stays completely hidden until post-training evaluation.
     # -----------------------------------------------------------------------
@@ -1200,16 +1231,17 @@ def run(args: argparse.Namespace) -> None:
             "class_conditional":  bool(args.aug_class_conditional),
             "multiscale":         bool(getattr(args, "aug_multiscale", 0)),
         }
+        _preload = not getattr(args, "no_preload", False)
         if args.two_stage:
             train_ds_base    = CropDataset(s1_train_recs, size=args.size, augment=True,
-                                           preload=True, aug_config=aug_config)
+                                           preload=_preload, aug_config=aug_config)
             s2_train_ds_base = CropDataset(s2_train_recs, size=args.size, augment=True,
-                                           preload=True, aug_config=aug_config)
+                                           preload=_preload, aug_config=aug_config)
         else:
             train_ds_base    = CropDataset(train_recs, size=args.size, augment=True,
-                                           preload=True, aug_config=aug_config)
+                                           preload=_preload, aug_config=aug_config)
             s2_train_ds_base = None
-        val_ds_base = CropDataset(val_recs, size=args.size, augment=False, preload=True)
+        val_ds_base = CropDataset(val_recs, size=args.size, augment=False, preload=_preload)
 
         if args.model_type == "pre_post_diff":
             train_ds    = NineChannelDataset(train_ds_base)
@@ -1227,7 +1259,7 @@ def run(args: argparse.Namespace) -> None:
         if args.model_type == "centroid_patch":
             outer_test_ds = CentroidDataset(outer_test_recs, size=args.size, augment=False)
         else:
-            _ot_base = CropDataset(outer_test_recs, size=args.size, augment=False, preload=True)
+            _ot_base = CropDataset(outer_test_recs, size=args.size, augment=False, preload=_preload)
             outer_test_ds = (NineChannelDataset(_ot_base)
                              if args.model_type == "pre_post_diff" else _ot_base)
         outer_test_loader = DataLoader(outer_test_ds, batch_size=args.batch, shuffle=False,
@@ -1420,6 +1452,14 @@ def run(args: argparse.Namespace) -> None:
         criterion = torch.nn.CrossEntropyLoss(
             weight=weights,
             label_smoothing=args.label_smoothing)
+    _use_conf_loss = (getattr(args, "lambda_conf", 0.0) > 0.0
+                      and not args.two_stage
+                      and hasattr(model, "forward_features"))
+    _conf_criterion = None
+    if _use_conf_loss:
+        from disaster_bench.training.losses import ConfusionLoss
+        _conf_criterion = ConfusionLoss(margin=args.conf_margin).to(device)
+        print(f"Confusion loss: lambda={args.lambda_conf}  margin={args.conf_margin}")
     # Build optimizer — split param groups for ViT if encoder_lr_scale != 1.0
     if (hasattr(model, "encoder") and args.encoder_lr_scale != 1.0
             and not _enc_frozen and not args.freeze_epochs):
@@ -1517,6 +1557,12 @@ def run(args: argparse.Namespace) -> None:
             ckpt_r2 = torch.load(str(best2_path), map_location=device, weights_only=False)
             model2.load_state_dict(ckpt_r2["model_state_dict"])
             print(f"  Loaded Stage2 from {best2_path}")
+
+    if getattr(args, "finetune_ckpt", None):
+        print(f"Fine-tuning from {args.finetune_ckpt} (weights only, epoch reset to 1) ...")
+        ckpt_ft = torch.load(args.finetune_ckpt, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt_ft["model_state_dict"])
+        print(f"  Loaded weights (pretrained val_f1={ckpt_ft.get('val_macro_f1', '?')})")
 
     f1s, macro_f1 = [0.0] * 4, 0.0
 
@@ -1617,8 +1663,12 @@ def run(args: argparse.Namespace) -> None:
                     _cp = _predict_cascade(_pd_np, _ps_np, _sl_np, 0.5, 0.5)
                     train_correct += int((np.array(_cp) == y.cpu().numpy()).sum())
             else:
-                logits = model(x)
-                loss   = criterion(logits, y)
+                if _use_conf_loss:
+                    logits, feats = model.forward_features(x)
+                    loss = criterion(logits, y) + args.lambda_conf * _conf_criterion(feats, y)
+                else:
+                    logits = model(x)
+                    loss   = criterion(logits, y)
                 train_correct += (logits.argmax(1) == y).sum().item()
             loss.backward()
             optimizer.step()
@@ -2409,7 +2459,7 @@ def main() -> None:
     p.add_argument("--out_dir",      default="models/six_channel")
     p.add_argument("--model_type",   default="six_channel",
                    choices=["six_channel", "pre_post_diff", "siamese", "centroid_patch",
-                            "vit_finetune"])
+                            "vit_finetune", "resnet18_finetune"])
     p.add_argument("--epochs",       type=int,   default=30)
     p.add_argument("--batch",        type=int,   default=32)
     p.add_argument("--lr",           type=float, default=3e-4)
@@ -2418,6 +2468,13 @@ def main() -> None:
     p.add_argument("--val_fraction", type=float, default=0.2)
     p.add_argument("--device",       default=None, help="cuda | cpu | auto")
     p.add_argument("--resume",       action="store_true")
+    p.add_argument("--finetune_ckpt", type=str, default=None,
+                   help="Load model weights from checkpoint for fine-tuning. "
+                        "Unlike --resume, resets epoch to 1 and does not restore optimizer state.")
+
+    # Preloading
+    p.add_argument("--no_preload", action="store_true",
+                   help="Disable RAM preloading of crops (required for large datasets)")
 
     # Reproducibility
     p.add_argument("--seed",         type=int, default=42,
@@ -2479,6 +2536,10 @@ def main() -> None:
                    help="Which fold to hold out as val (0..k-1)")
 
     # Dataset integrity check
+    p.add_argument("--extra_train_csv", type=str, default=None,
+                   help="CSV of extra buildings (same format as buildings_v2_official.csv) "
+                        "to append to training set. Only rows with official_split=train are used. "
+                        "Val set is not changed. Example: data/processed/buildings_v2_official.csv")
     p.add_argument("--skip_dataset_check", type=int, choices=[0, 1], default=0,
                    help="Skip SHA256 check of buildings_v2.csv vs dataset_manifest.json "
                         "(default 0=strict; set 1 only when intentionally bypassing)")
@@ -2513,6 +2574,11 @@ def main() -> None:
                    help="Extra multiplier on destroyed-class loss weight (default 1.0)")
     p.add_argument("--label_smoothing", type=float, default=0.0,
                    help="Label smoothing epsilon for CrossEntropyLoss (default 0.0)")
+    p.add_argument("--lambda_conf", type=float, default=0.0,
+                   help="Weight for pairwise confusion loss (0=off). "
+                        "Pushes minor-damage features away from no-damage features in embedding space.")
+    p.add_argument("--conf_margin", type=float, default=1.0,
+                   help="Margin for confusion loss in L2-normalized feature space (range 0-2, default 1.0)")
 
     # Logit adjustment (Deliverable B)
     p.add_argument("--logit_adjust",       type=str, default="none",

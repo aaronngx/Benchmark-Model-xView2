@@ -1,0 +1,50 @@
+{
+  "beta_minor": 1.1,
+  "beta_major": 0.0,
+  "locked_on": "train_val (4488 buildings, official train split seed0)",
+  "baseline": {
+    "macro_f1": 0.4156,
+    "f1_no": 0.9094,
+    "f1_minor": 0.0,
+    "f1_major": 0.0175,
+    "f1_dest": 0.7356
+  },
+  "mode_b": {
+    "macro_f1": 0.4201,
+    "f1_no": 0.9012,
+    "f1_minor": 0.0234,
+    "f1_major": 0.0182,
+    "f1_dest": 0.7376,
+    "confusion_matrix": [
+      [
+        5662,
+        181,
+        159,
+        803
+      ],
+      [
+        28,
+        3,
+        2,
+        14
+      ],
+      [
+        11,
+        2,
+        2,
+        29
+      ],
+      [
+        60,
+        23,
+        13,
+        1324
+      ]
+    ]
+  },
+  "delta": {
+    "macro_f1": 0.0045,
+    "f1_minor": 0.0234,
+    "f1_major": 0.0007
+  }
+}

@@ -1,238 +1,351 @@
-# CLAUDE.md
+## Current Best
+**5-wildfire scope**: PrePostDiffCNN 9-ch scratch 192px TTA-4 (3-seed avg) → macro_F1 = 0.7615 | f1_minor = 0.4662 | f1_major = 0.7500
+**Prior best (6-ch)**: SixChannelCNN 192px TTA-4 → macro_F1 = 0.7548 | f1_minor = 0.4444 | f1_major = 0.7290
+**2-wildfire scope**: size192 + TTA-4 + Mode C fusion → macro_F1 = 0.5555
+Baseline: SixChannelCNN (1.2M params), 6-channel concat [preRGB || postRGB], WeightedRandomSampler, CE loss
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+---
 
-## Commands
+## Why Top-Team Approaches Did Not Transfer (Rounds 13–14)
+
+All approaches inspired by xView2 winners were tried and failed:
+
+| Approach | Result | vs Baseline (0.515) |
+|---|---|---|
+| ResNet-18 naive (lr=3e-4) | 0.481 | -0.034 |
+| ResNet-18 size192 | 0.479 | -0.036 |
+| ResNet-18 staged FT (freeze5+scale0.1) | 0.461 | -0.054 |
+| ResNet-18 + focal (no sampler) | 0.464 | -0.051 |
+| Focal γ=2 without sampler | 0.425 | -0.090 |
+| Focal γ=1 without sampler | 0.413 | -0.102 |
+| SiameseCNN (earlier benchmark) | 0.461 | -0.054 |
+
+Root cause — the xView2 winner conditions do NOT match ours:
+1. Winners worked on 1024px full tiles + pixel segmentation. We work on 192px building crops.
+   ResNet-18 7×7 stride-2 + maxpool = 4× downsampling before residual blocks. On 192px crops
+   that leaves 48px feature maps — most spatial detail is gone before any learning happens.
+2. Winners had 60K+ buildings across many disaster types. We have 8,316 (wildfire only),
+   with only 29 minor + 38 major in train. Too few examples to fine-tune 11.2M params.
+3. ImageNet pretraining does not transfer to satellite change detection. The task requires
+   comparing pre/post structural appearance — ImageNet has no such signal.
+4. Focal loss without sampler: with 90% no-damage and no oversampling, focal alone cannot
+   overcome the imbalance — each batch is still dominated by no-damage examples.
+
+Conclusion: SixChannelCNN (1.2M params, random init, sampler) is the right architecture
+for our specific setup. It was designed for small crops and adapted well with sampler.
+
+## Current Ceiling Analysis
+- 2-wildfire val set: 18 minor + 6 major buildings — noise floor too high for reliable F1 improvement
+- 2-wildfire train: 29 minor + 38 major — too few examples for complex architectures
+- 0.5555 (size192 + TTA4 + Mode C) is near the practical ceiling for 2-wildfire-only scope
+- **5-wildfire scope broke the ceiling**: 0.7548 macro F1 by expanding training to 5 wildfires
+- **Round 21 further improved**: PrePostDiffCNN (9-ch) → 0.7615 (+0.67 pts, f1_minor +0.022, f1_major +0.021)
+- Scratch training beats fine-tuning on 5-wildfire scope (+6.25 pts macro F1)
+
+### Round 15 — 5-Wildfire Scope Results
+| Model | macro_F1 | f1_minor | f1_major | Notes |
+|---|---|---|---|---|
+| **PrePostDiffCNN 9-ch TTA-4 (R21 best)** | **0.7615** | **0.4662** | **0.7500** | cnn_probs_ppd5_tta4.csv |
+| CNN scratch 192px TTA-4 | 0.7548 | 0.4444 | 0.7290 | eval_wildfire5_scratch.txt |
+| CNN fine-tune 192px TTA-4 | 0.6923 | 0.3370 | 0.5735 | eval_wildfire5_ft.txt |
+
+### Round 16 — Confusion-Aware Loss (FAILED)
+- Confusion loss (penalty matrix on off-diagonal misclassifications): macro_F1 = 0.6430 vs 0.7548 baseline
+- Result: −11.18 pts vs scratch CNN. Fell back to CE + sampler.
+- Root cause: extra loss signal on confusion pairs did not improve minority recall; likely overfit to confusion structure on small minority counts.
+
+### Round 17 — VLM Diff Overlay
+| Config | macro_F1 | f1_minor | f1_major | Notes |
+|---|---|---|---|---|
+| GPT-4o + diff overlay (3rd image) | 0.439 | 0.215 | 0.265 | predictions_diff_overlay_gpt4o.csv |
+| Prior best VLM (all strategies) | 0.275 | 0.210 | 0.000 | — |
+
+Key: diff overlay (`\|post-pre\| * 4x amplify`) sent as 3rd image fixed the major→destroyed bias.
+Script: `scripts/run_vlm_from_crops.py --diff_overlay`
+
+### Round 18 — VLM Gate + Model Sweep (BEST VLM RESULT)
+All experiments use `--diff_overlay` on 191-building eval sample. Gate3 = destroyed requires AT LEAST 3/4 criteria (changed from 2/4 in `vlm_prompts.py:SYSTEM_PROMPT`).
+
+| Config | macro_F1 | f1_minor | f1_major | f1_dest | Notes |
+|---|---|---|---|---|---|
+| **GPT-4.1 + gate3 + diff** | **0.500** | **0.324** | **0.416** | 0.653 | predictions_diff_gpt41.csv |
+| GPT-4o + gate3 + diff | 0.483 | 0.290 | 0.329 | 0.672 | predictions_gate3_diff_gpt4o.csv |
+| GPT-4o + gate3 + amp8 | 0.472 | 0.329 | 0.342 | 0.662 | predictions_diff_amp8_gpt4o.csv |
+| GPT-4o + gate2 + diff (baseline) | 0.439 | 0.215 | 0.265 | 0.687 | — |
+| GPT-4o + gate3 + CLAHE | 0.407 | 0.235 | 0.322 | 0.607 | HURT — do not use |
+
+Key findings:
+- **GPT-4.1 is new best VLM at 0.500** (+6.1 pts over diff-overlay baseline). f1_major: 0.265→0.416 (+15.1 pts).
+- **Gate3 alone (+4.4 pts)**: raising destroyed threshold from 2→3 criteria reduces major→destroyed errors (19/44→~13/44).
+- **CLAHE hurts (−3.2 pts)**: CLAHE on post amplifies local contrast in diff heatmap → no-damage recall craters (34/50→19/50). Never combine CLAHE + diff overlay.
+- **amp8 middle ground (0.472)**: higher diff amplification helps minor recall but less than GPT-4.1.
+- Still 25 pts below CNN (0.7548).
+
+### Round 19 — VLM Improvement Experiments (Apr 2026) — NEW BEST VLM
+All experiments on 191-building eval sample via `run_vlm_from_crops.py`. Base: GPT-4.1 + gate3 + diff (0.500).
+
+Code changes:
+- `vlm_wrapper.py`: `temperature=0` added to OpenAI + Anthropic calls (was default 1.0)
+- `vlm_prompts.py`: `_cnn_block()` + `cnn_probs` param to `ungrounded_prompt()` / `grounded_prompt()`
+- `run_vlm_from_crops.py` + `run_vlm.py`: `--cnn_probs_csv` flag
+- `scripts/fuse_vlm_cnn.py`: new soft CNN+VLM ensemble script (`--sweep`)
+
+| Config | macro_F1 | f1_minor | f1_major | f1_dest | Notes |
+|---|---|---|---|---|---|
+| Prior best (gate3+diff, temp=1) | 0.500 | 0.324 | 0.416 | 0.653 | Round 18 baseline |
+| + temp=0 | 0.504 | 0.338 | 0.404 | 0.693 | predictions_temp0_gpt41.csv |
+| + amp8 | 0.542 | 0.439 | 0.421 | 0.699 | predictions_amp8_gpt41.csv |
+| + CNN probs in prompt | 0.794 | 0.703 | 0.815 | 0.817 | predictions_cnn_guided_gpt41.csv |
+| CNN+VLM soft ensemble (orig, w=0.05) | 0.856 | 0.763 | 0.940 | 0.883 | fuse_vlm_cnn.py |
+| **CNN+amp8 ensemble (w=0.25)** | **0.860** | 0.747 | **0.952** | 0.899 | **BEST** |
+| CNN+CNN-guided ensemble (w=0.25) | 0.855 | 0.747 | 0.941 | 0.891 | |
+
+Note: CNN alone on this 191-building subsample = 0.850 (vs 0.7548 on full 8,316 test set).
+
+Key findings:
+- **temp=0 (+0.004)**: marginal but free — already baked into wrappers, apply to all future runs.
+- **amp8 (+0.042)**: higher diff contrast boosts f1_minor 0.324→0.439. Best pure VLM improvement.
+- **CNN probs in prompt (+0.294)**: VLM anchors to CNN prior; reaches 0.794 standalone.
+  CNN-guided VLM (0.794) < pure CNN on sample (0.850) — VLM adds noise when it overrides correct CNN.
+- **Soft ensemble amp8 (w=0.25): 0.860** — best overall. amp8 predictions are more diverse from CNN
+  than CNN-guided (less correlated), so ensemble extraction is more effective.
+
+Practical recommendation: run `--diff_amplify 8` on CNN-uncertain buildings (p_nodmg 0.3–0.7),
+blend with CNN probs via `fuse_vlm_cnn.py --vlm_weight 0.25`.
+
+### Round 20 — Full-Test VLM Validation (Apr 2026) — ALL FAILED
+
+Three approaches tested on full 8,316-building test set. Scripts: `scripts/optimize_thresholds.py`,
+`run_vlm_from_crops.py --cnn_filter_csv`, `fuse_vlm_cnn.py`, `fuse_boundary_vlm.py`.
+
+| Approach | macro_F1 | f1_minor | f1_major | Notes |
+|---|---|---|---|---|
+| **CNN baseline** | **0.7548** | **0.4444** | **0.7290** | unchanged best |
+| Threshold optimization | N/A | — | — | argmax already optimal (DEAD END) |
+| amp8 VLM on uncertain (w=0.05) | 0.7524 | 0.4531 | 0.7091 | best blend — still hurts macro |
+| boundary_v1 fusion (alpha=0.25, beta=0.1) | 0.7548 | 0.4516 | 0.7222 | flat — minor+0.007 offset by major−0.007 |
+
+Root causes (all experiments share same underlying problem):
+
+**1. Threshold optimization:** Oracle test sweep confirms argmax is already optimal. At t_minor=0.30
+(best), only 6 true minor recovered but 110 no-damage false positives added → net macro F1 drop.
+False-positive rate ~18:1. Class imbalance (6805 no-damage vs 47 minor) makes any threshold useless.
+
+**2. VLM on uncertain buildings:** 755 CNN-uncertain buildings (confidence < 0.7) contain 652 true
+no-damage (86%). VLM exact match accuracy = 30.7%. VLM predicts 286 major + 153 minor vs only 7/18
+actual → massive over-call. VLM amp8 ensemble at best w=0.05 gives macro_F1=0.7524 (−0.002).
+
+**3. Boundary_v1 fusion:** More conservative (31% abstain rate). Minor +0.007 exactly offset by
+major −0.007. Net change = 0. VLM still fires R4_minor 109 times vs 18 true minor buildings.
+
+**Key finding — 191-sample results were misleading:** The 191-building subsample was stratified
+(~50% minority class). On that sample, VLM ensemble = 0.860 vs CNN = 0.850. On the real test
+distribution (86% no-damage in uncertain zone), VLM adds noise not signal.
+
+**0.7548 is the confirmed ceiling for CNN + VLM approaches on this dataset.**
+VLM cannot reliably distinguish minor wildfire damage from no-damage at 0.57% class prevalence.
+
+### Round 21 — PrePostDiffCNN 9-Channel (NEW BEST)
+
+**Hypothesis**: Minor damage is a subtle change signal. Making |post−pre| an explicit 3rd input chunk (9 channels: preRGB || postRGB || |post−pre|) gives early conv layers a direct change-magnitude signal.
+
+**Code change**: `export_cnn_probs.py:_infer_probs()` — detects `PrePostDiffCNN` and applies `from_six_channel()` before each forward pass (including TTA loop). No dataset changes needed.
+
+#### Full Metrics — 9-ch PrePostDiffCNN vs 6-ch SixChannelCNN (8,316 test buildings)
+
+| Metric | 6-ch (prior best) | 9-ch (NEW BEST) | Change |
+|---|---|---|---|
+| **Accuracy** | 0.9447 | 0.9392 | -0.0055 |
+| **Macro F1** | 0.7548 | **0.7615** | **+0.0067** |
+| **ROC-AUC (macro)** | 0.9679 | **0.9708** | **+0.0029** |
+
+#### Per-Class Precision / Recall / F1 / ROC-AUC / PR-AUC
+
+| Class | Model | Precision | Recall | F1 | ROC-AUC | PR-AUC |
+|---|---|---|---|---|---|---|
+| **no-damage** | 6-ch | 0.9926 | 0.9421 | 0.9667 | 0.9911 | 0.9977 |
+| | 9-ch | 0.9936 | 0.9340 | 0.9629 | 0.9903 | 0.9976 |
+| | delta | +0.0010 | -0.0081 | -0.0038 | -0.0008 | -0.0001 |
+| **minor-damage** | 6-ch | 0.3544 | 0.5957 | 0.4444 | 0.9202 | 0.5015 |
+| | 9-ch | 0.3605 | **0.6596** | **0.4662** | 0.9154 | **0.5418** |
+| | delta | +0.0061 | **+0.0639** | **+0.0218** | -0.0048 | **+0.0403** |
+| **major-damage** | 6-ch | 0.6190 | 0.8864 | 0.7290 | 0.9676 | 0.8500 |
+| | 9-ch | **0.6500** | 0.8864 | **0.7500** | **0.9859** | **0.8633** |
+| | delta | **+0.0310** | 0.0000 | **+0.0210** | **+0.0183** | **+0.0133** |
+| **destroyed** | 6-ch | 0.8035 | 0.9704 | 0.8791 | 0.9926 | 0.9717 |
+| | 9-ch | 0.7806 | 0.9746 | 0.8669 | 0.9919 | 0.9670 |
+| | delta | -0.0229 | +0.0042 | -0.0122 | -0.0007 | -0.0047 |
+
+#### Confusion Matrix — 9-ch (rows=true, cols=pred: no / minor / major / dest)
+```
+no-damage  [6356,  51,  19, 379]   (6-ch: [6411, 45, 21, 328])
+minor      [  10,  31,   0,   6]   (6-ch: [  14, 28,  0,   5])
+major      [   1,   0,  39,   4]   (6-ch: [   1,  0, 39,   4])
+destroyed  [  30,   4,   2,1384]   (6-ch: [  33,  6,  3,1378])
+```
+Key: minor correct 28→31 (+3), no-damage→destroyed spill 328→379 (+51).
+
+**condaug5 failed**: Class-conditional augmentation (3 seeds, `--aug_rotate90 0.5 --aug_class_conditional 1 --aug_color_jitter_indep 0.3`) reached only 0.4930. OOM at epoch 26 (one seed), best checkpoints already saved. No cross-ensemble warranted.
+
+Key checkpoints: `models/ppd5_s{1,2,3}/best.pt`
+Key CSV: `reports/fusion/cnn_probs_ppd5_tta4.csv`
+Full eval report: `reports/eval_ppd5_tta4.txt`
+
+---
+
+## Skipped Approaches — Why
+
+### Semantic Segmentation — SKIP
+Top teams did pixel-level segmentation on full 1024×1024 tiles with polygon masks.
+We do crop-level classification on pre-cropped building bboxes (oracle polygons).
+Switching requires: rasterize WKT labels → pixel masks, retrain on full tiles, rewrite entire pipeline.
+That is a full restart. Our oracle-crop approach already bypasses the localization problem.
+
+### Pseudolabeling — SKIP
+Requires unlabeled data. xBD is fully labeled. No external satellite imagery available.
+Pseudolabeling our own 8,316 buildings would just amplify existing errors on the same distribution.
+
+### 12-Model Ensemble — SKIP
+Diminishing returns: going from 3→12 seeds typically gains <0.005 macro F1.
+Bottleneck is not ensemble variance — it is that val has only 18 minor + 6 major buildings.
+That noise floor cannot be fixed by more ensemble members.
+
+---
+
+## Completed Experiments (do not repeat)
+
+### Round 12 — Loss / Sampler / Size / Aug / Data experiments
+- focal_g2 + sampler: COLLAPSED (double-boost)
+- focal_g1 + sampler: COLLAPSED
+- quota sampler: 0.512 (below baseline)
+- logit_adj: 0.507
+- smooth01: 0.513
+- size192: 0.541 with TTA-4 (FREE upgrade — no retrain needed)
+- geom_tta4: 0.526 (high variance)
+- size192_geom_tta4 combo: 0.504 (negative interaction)
+- expanded_data (22k official train): 0.512 (same imbalance ratio, no gain)
+- expanded_tta4: 0.516 (marginal)
+
+### Round 16 — Confusion-Aware Loss
+- confusion_loss (off-diagonal penalty matrix): 0.6430 (−11.18 pts vs 0.7548 scratch CNN)
+
+### VLM Integration — CLOSED (Round 20)
+All VLM strategies on full test set fail to beat CNN baseline (0.7548). 191-sample results
+were misleading (stratified sample ≠ real distribution). Do not reopen VLM experiments.
+
+### VLM Integration — Round 17 results
+Diff overlay broke the prior VLM ceiling. See Round 17 results above.
+
+### Round 16 — Confusion-Aware Loss
+- confusion_loss (off-diagonal penalty matrix): 0.6430 (−11.18 pts vs 0.7548 scratch CNN)
+
+---
+
+## Key Rules
+- Focal loss must NOT be combined with WeightedRandomSampler (double-boost = collapse)
+- Dataset expansion only helps if extra data has better class balance (xBD official train does not)
+- PR-AUC is the correct minority-class metric here, not ROC-AUC (inflated by easy no-damage negatives)
+- Report macro F1 as primary metric; accuracy is misleading at 90% no-damage
+- Do not report VLM results as headline benchmark results
+
+<!-- gitnexus:start -->
+# GitNexus — Code Intelligence
+
+This project is indexed by GitNexus as **Benchmark-Model-xView2** (6400 symbols, 7568 relationships, 68 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+
+> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
+
+## Always Do
+
+- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
+- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
+- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
+- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
+- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
+
+## When Debugging
+
+1. `gitnexus_query({query: "<error or symptom>"})` — find execution flows related to the issue
+2. `gitnexus_context({name: "<suspect function>"})` — see all callers, callees, and process participation
+3. `READ gitnexus://repo/Benchmark-Model-xView2/process/{processName}` — trace the full execution flow step by step
+4. For regressions: `gitnexus_detect_changes({scope: "compare", base_ref: "main"})` — see what your branch changed
+
+## When Refactoring
+
+- **Renaming**: MUST use `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` first. Review the preview — graph edits are safe, text_search edits need manual review. Then run with `dry_run: false`.
+- **Extracting/Splitting**: MUST run `gitnexus_context({name: "target"})` to see all incoming/outgoing refs, then `gitnexus_impact({target: "target", direction: "upstream"})` to find all external callers before moving code.
+- After any refactor: run `gitnexus_detect_changes({scope: "all"})` to verify only expected files changed.
+
+## Never Do
+
+- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
+- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
+- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
+- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
+
+## Tools Quick Reference
+
+| Tool | When to use | Command |
+|------|-------------|---------|
+| `query` | Find code by concept | `gitnexus_query({query: "auth validation"})` |
+| `context` | 360-degree view of one symbol | `gitnexus_context({name: "validateUser"})` |
+| `impact` | Blast radius before editing | `gitnexus_impact({target: "X", direction: "upstream"})` |
+| `detect_changes` | Pre-commit scope check | `gitnexus_detect_changes({scope: "staged"})` |
+| `rename` | Safe multi-file rename | `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` |
+| `cypher` | Custom graph queries | `gitnexus_cypher({query: "MATCH ..."})` |
+
+## Impact Risk Levels
+
+| Depth | Meaning | Action |
+|-------|---------|--------|
+| d=1 | WILL BREAK — direct callers/importers | MUST update these |
+| d=2 | LIKELY AFFECTED — indirect deps | Should test |
+| d=3 | MAY NEED TESTING — transitive | Test if critical path |
+
+## Resources
+
+| Resource | Use for |
+|----------|---------|
+| `gitnexus://repo/Benchmark-Model-xView2/context` | Codebase overview, check index freshness |
+| `gitnexus://repo/Benchmark-Model-xView2/clusters` | All functional areas |
+| `gitnexus://repo/Benchmark-Model-xView2/processes` | All execution flows |
+| `gitnexus://repo/Benchmark-Model-xView2/process/{name}` | Step-by-step execution trace |
+
+## Self-Check Before Finishing
+
+Before completing any code modification task, verify:
+1. `gitnexus_impact` was run for all modified symbols
+2. No HIGH/CRITICAL risk warnings were ignored
+3. `gitnexus_detect_changes()` confirms changes match expected scope
+4. All d=1 (WILL BREAK) dependents were updated
+
+## Keeping the Index Fresh
+
+After committing code changes, the GitNexus index becomes stale. Re-run analyze to update it:
 
 ```bash
-# Install (editable, with ML deps)
-py -m pip install -e ".[ml,config]"
-
-# Run all tests
-py -m pytest tests/ -v
-
-# Run a single test file
-py -m pytest tests/test_losses_and_augmentation.py -v
-
-# Build the data pipeline (run once, in order)
-py -m disaster_bench.cli build-index --dataset_root test_images_labels_targets --out_csv data/processed/index.csv
-py -m disaster_bench.cli make-oracle-crops --index_csv data/processed/index.csv --out_dir data/processed/crops_oracle
-
-# Train the primary model (winner recipe)
-py scripts/train_damage.py --use_sampler 1 --weight_mode none --out_dir models/six_channel
-
-# Run the autosearch (200 random configs, 10-epoch proxy each)
-py scripts/run_autosearch.py
-py scripts/run_autosearch.py --dry_run --max_runs 5
-py scripts/run_autosearch.py --resume
-py scripts/run_autosearch.py --promote
-
-# Apply Mode B soft fusion (best post-processing)
-py scripts/fuse_cnn_ensemble.py --sweep
-
-# Evaluate
-py -m disaster_bench.cli eval-run --run_dir runs/<run_id> --index_csv data/processed/index.csv
+npx gitnexus analyze
 ```
 
-Use `py` (not `python`) on this Windows machine to invoke Python 3.
+If the index previously included embeddings, preserve them by adding `--embeddings`:
 
-## Architecture
-
-### Scope
-
-Wildfire-only benchmark: `socal-fire` + `santa-rosa-wildfire` from the xView2 dataset.
-
-Primary task: 4-class building damage classification:
-- `no-damage`
-- `minor-damage`
-- `major-damage`
-- `destroyed`
-
-Building locations come from GT WKT polygons in xView2 label JSONs.
-This repo uses oracle crops, not a building detector, for the primary benchmark path.
-
-### Data flow
-
-```
-xView2 label JSONs
-    └─ io.py: scan_dataset() → index.csv (tile_id, pre_path, post_path, label_json_path)
-    └─ crops.py: make_oracle_crops_for_tile() → crops_oracle/<tile_id>/<uid>/pre_bbox.png + post_bbox.png
-    └─ dataset.py: build_crop_records() → list[dict] per building
-                   train_val_split() → 80/20 tile-grouped split (seed=42)
-                   CropDataset → (6-ch np.ndarray, label_idx)
-                   collate() → (B,6,H,W) float tensor, labels
+```bash
+npx gitnexus analyze --embeddings
 ```
 
-The `building_id` key is `"{tile_id}:{uid}"`.
+To check whether embeddings exist, inspect `.gitnexus/meta.json` — the `stats.embeddings` field shows the count (0 means no embeddings). **Running analyze without `--embeddings` will delete any previously generated embeddings.**
 
-The train/val split is **tile-grouped**: all buildings from a tile go to the same split to prevent spatial leakage.
+> Claude Code users: A PostToolUse hook handles this automatically after `git commit` and `git merge`.
 
-### Model registry
+## CLI
 
-`src/disaster_bench/models/damage/classifiers.py` exposes `build_classifier(model_type, num_classes)` and dispatches model creation.
+| Task | Read this skill file |
+|------|---------------------|
+| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
+| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
+| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
+| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
+| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
+| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
 
-| `model_type` | Class | Input shape | Notes |
-|---|---|---|---|
-| `six_channel` | `SixChannelCNN` | (B,6,H,W) | Primary model, ~1.2M params |
-| `pre_post_diff` | `PrePostDiffCNN` | (B,9,H,W) | Adds explicit \|post−pre\| channels |
-| `siamese` | `SiameseCNN` | (B,6,H,W) | Dual-stream shared encoder |
-| `centroid_patch` | `CentroidPatchCNN` | (B,6,H,W) | Raw pre+post, no diff |
-| `vit_finetune` | `ViTDamageClassifier` | (B,6,H,W) | MAE encoder + fusion head, ~22M params |
-
-Important: `SixChannelCNN` lives in its own file (`src/disaster_bench/models/damage/six_channel.py`) and uses its own inline encoder and head — it does **not** use the shared helpers. The shared `_make_encoder()` / `_make_head()` in `classifiers.py` apply only to `PrePostDiffCNN`, `SiameseCNN`, and `CentroidPatchCNN`.
-
-### MAE pretraining
-
-`src/disaster_bench/models/mae/temporal_mae.py` contains `TemporalMAE` and `TemporalMAEEncoder`.
-
-Pretrain with `scripts/train_mae.py`, which writes `models/mae/<name>/encoder.pt`.
-
-Fine-tune via `--model_type vit_finetune --pretrained_ckpt_path <encoder.pt>`.
-
-### Training script
-
-Primary entry point: `scripts/train_damage.py`
-
-All imports from `disaster_bench` are lazy inside `main()`.
-
-Key flags:
-
-| Flag | Default | Effect |
-|---|---|---|
-| `--use_sampler 1` | off | Use `WeightedRandomSampler` to oversample rare classes |
-| `--weight_mode` | `none` | CE weighting: `none` / `normalized_invfreq` / `capped_floored` |
-| `--aug_color_jitter_indep` | 0.0 | Independent jitter per pre/post image |
-| `--aug_class_conditional 1` | off | Always apply full augmentation to minor/major buildings |
-| `--loss` | `ce` | `ce` / `focal` / `cb_ce` / `ldam` / `logit_adjust` |
-| `--cv_folds_path` + `--cv_fold` | — | Fold-based split instead of 80/20 |
-| `--train_disasters` / `--val_disasters` | — | LOWO protocol |
-| `--run_id STR` | — | Writes `val_metrics.jsonl` to `runs/<run_id>/` |
-
-### Current headline results
-
-Primary single-split winner recipe:
-```
---use_sampler 1 --weight_mode none
-macro_F1 = 0.515 ± 0.005  (3-seed avg, 4-class, single split)
-```
-
-Best current post-processing result:
-```
-Mode B soft fusion
-macro_F1 = 0.523
-```
-
-Treat **0.523** as the current best directly comparable 4-class headline result unless the user explicitly asks for another task or protocol.
-
-### Post-processing: Mode B soft fusion
-
-Best result uses logit boosting from a binary ensemble over frozen ViT embeddings + logistic regression.
-
-Formula: `logp[major] += 0.1 * log(s / (1 - s))`
-
-Applied by `scripts/fuse_cnn_ensemble.py`. CNN probabilities generated by `scripts/export_cnn_probs.py`. Binary ensemble trained by `scripts/train_binary_ensemble.py`. Embeddings generated by `scripts/extract_embeddings.py`.
-
-### Pipeline tracks
-
-`src/disaster_bench/pipelines/` contains one module per track:
-- `track1.py` — CNN inference on oracle crops, primary path
-- `track1_deploy.py` — CNN inference on U-Net predicted footprints
-- `track2a.py` / `track2b.py` — Classical CV (SSIM, edge, pixel severity)
-- `track2b_learned.py` — Siamese U-Net pixel maps
-- `track3.py` — Track 1 + geometry guardrails
-- `track4_vlm.py` — VLM path (OpenAI/Gemini), exploratory and currently closed / net-negative
-
-### Eval utilities
-- `scripts/eval_utils.py` — shared `compute_metrics(preds, labels, num_classes=4, confusion_matrix=False)`
-- `tests/` — pytest suite for losses, augmentation, polygon matching, nested CV
-
-### Class imbalance (critical context)
-
-Class distribution is extremely skewed:
-- no-damage: ~82%, destroyed: ~17%, minor: ~0.6%, major: ~0.5%
-
-Important consequences:
-- Gradient signal for minor/major is sparse — with batch_size=32, P(≥1 minor in batch) ≈ 12.7%
-- `WeightedRandomSampler` is the primary remedy; loss weighting alone is usually insufficient
-- 80/20 split results can look optimistic; 5-fold CV macro_F1 = 0.451 ± 0.025 vs single-split 0.515
-
-### Key files not in `src/`
-
-| File | Purpose |
-|---|---|
-| `scripts/eval_utils.py` | Shared `compute_metrics()` for eval scripts |
-| `ref/EXPERIMENTS.md` | Full experiment log and ablations |
-| `ref/PROJECT_XRAY.md` | Detailed project documentation |
-| `program.md` | Autosearch spec and current best config summary |
-| `reports/autosearch/search_log.jsonl` | All autosearch attempts, outcomes, configs, and proxy F1s |
-
-### Official split note
-
-`py -m disaster_bench.cli build-index ...` creates `data/processed/index.csv`, but does **not** create a true train/val/test official split. By default, `scan_dataset()` writes `official_split="test"` for all rows unless a split label is passed explicitly.
-
-The actual multi-split official file is built by:
-- `scripts/make_official_train_split.py` → `data/processed/buildings_v2_official.csv`
-
-`scripts/eval_official_test.py` reads directly from `buildings_v2_official.csv`, filters on `official_split == "test"`, and uses the `pre_path` / `post_path` columns from that CSV — it does not walk `crops_oracle/`.
-
-### Data / model paths (defaults)
-
-```
-data/processed/index.csv               # tile index
-data/processed/crops_oracle/           # per-building image crops
-data/processed/embeddings_mae80_s1.npz # ViT embeddings
-models/mae/wildfire_all/encoder.pt     # MAE pretrained encoder
-models/binary_ensemble/major_cv/       # LogisticRegression ensemble (major)
-reports/fusion/cnn_probs_test.csv      # CNN softmax probs
-```
-
-## How to analyze this repository
-
-When asked to scan, explain, map, or onboard to this repo:
-
-- Start from the canonical benchmark path, not side experiments.
-- Name exact files and functions, not just folders.
-- Separate clearly: canonical 4-class benchmark path / FEMA-3 remap path / fusion path / VLM path.
-- Prefer the currently active benchmark path over older or one-off scripts.
-- State uncertainty explicitly if multiple scripts seem to serve similar roles.
-- Distinguish core pipeline files from experimental or analysis-only scripts.
-
-### Canonical priority order
-
-When multiple code paths exist, prioritize in this order:
-
-1. Primary 4-class wildfire benchmark
-2. Official evaluation path
-3. Mode B fusion path
-4. FEMA-3 evaluation path
-5. Auxiliary analysis scripts
-6. VLM path
-
-Treat VLM-related code as exploratory unless explicitly requested. Treat FEMA-3 results as a different task from 4-class results.
-
-## Result interpretation rules
-
-- Never compare FEMA-3 and 4-class macro_F1 as if they are the same task.
-- Treat 4-class benchmark results as the primary headline metric unless the user explicitly asks for FEMA-3.
-- Always state whether a result comes from: single split / 5-fold CV / official test / proxy autosearch run / post-processed fusion.
-- Do not report a naked metric without task context.
-
-### Repo scan output template
-
-If asked to scan or understand this repository, return:
-1. Project purpose
-2. Canonical execution path
-3. Top files to read in order
-4. Exact locations of dataset loading, label remap, metrics, and official evaluation
-5. Which scripts are canonical vs experimental
-6. Any duplicate logic or likely dead code
-7. Fragile areas / technical debt
-8. Open questions / ambiguities
-
-### Avoid these mistakes
-
-- Do not treat FEMA-3 and 4-class results as directly comparable.
-- Do not assume the newest script is the canonical one.
-- Do not summarize only folder names; name exact files/functions.
-- Do not prioritize VLM paths unless explicitly asked.
-- Do not confuse analysis helpers with primary benchmark scripts.
+<!-- gitnexus:end -->

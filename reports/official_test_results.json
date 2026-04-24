@@ -1,0 +1,187 @@
+{
+  "n_test_buildings": 8316,
+  "class_support": {
+    "no-damage": 6805,
+    "minor-damage": 47,
+    "major-damage": 44,
+    "destroyed": 1420
+  },
+  "results": [
+    {
+      "run": "official_s1",
+      "ckpt": "models\\official_s1\\best.pt",
+      "macro_f1": 0.4033,
+      "f1_no": 0.8861,
+      "f1_minor": 0.0,
+      "f1_major": 0.0183,
+      "f1_dest": 0.7087,
+      "prec_minor": 0.0,
+      "rec_minor": 0.0,
+      "prec_major": 0.0102,
+      "rec_major": 0.0909,
+      "confusion_matrix": [
+        [
+          5502,
+          40,
+          349,
+          914
+        ],
+        [
+          29,
+          0,
+          1,
+          17
+        ],
+        [
+          11,
+          2,
+          4,
+          27
+        ],
+        [
+          72,
+          5,
+          38,
+          1305
+        ]
+      ],
+      "support_no": 6805,
+      "support_minor": 47,
+      "support_major": 44,
+      "support_dest": 1420
+    },
+    {
+      "run": "official_s2",
+      "ckpt": "models\\official_s2\\best.pt",
+      "macro_f1": 0.3891,
+      "f1_no": 0.8574,
+      "f1_minor": 0.0291,
+      "f1_major": 0.0045,
+      "f1_dest": 0.6655,
+      "prec_minor": 0.0189,
+      "rec_minor": 0.0638,
+      "prec_major": 0.0025,
+      "rec_major": 0.0227,
+      "confusion_matrix": [
+        [
+          5181,
+          136,
+          354,
+          1134
+        ],
+        [
+          24,
+          3,
+          4,
+          16
+        ],
+        [
+          11,
+          1,
+          1,
+          31
+        ],
+        [
+          65,
+          19,
+          39,
+          1297
+        ]
+      ],
+      "support_no": 6805,
+      "support_minor": 47,
+      "support_major": 44,
+      "support_dest": 1420
+    },
+    {
+      "run": "official_s3",
+      "ckpt": "models\\official_s3\\best.pt",
+      "macro_f1": 0.411,
+      "f1_no": 0.9047,
+      "f1_minor": 0.0137,
+      "f1_major": 0.0148,
+      "f1_dest": 0.7109,
+      "prec_minor": 0.0101,
+      "rec_minor": 0.0213,
+      "prec_major": 0.011,
+      "rec_major": 0.0227,
+      "confusion_matrix": [
+        [
+          5718,
+          84,
+          81,
+          922
+        ],
+        [
+          24,
+          1,
+          2,
+          20
+        ],
+        [
+          11,
+          2,
+          1,
+          30
+        ],
+        [
+          82,
+          12,
+          7,
+          1319
+        ]
+      ],
+      "support_no": 6805,
+      "support_minor": 47,
+      "support_major": 44,
+      "support_dest": 1420
+    },
+    {
+      "run": "ensemble",
+      "ckpt": "average_softmax",
+      "macro_f1": 0.4156,
+      "f1_no": 0.9094,
+      "f1_minor": 0.0,
+      "f1_major": 0.0175,
+      "f1_dest": 0.7356,
+      "prec_minor": 0.0,
+      "rec_minor": 0.0,
+      "prec_major": 0.0108,
+      "rec_major": 0.0455,
+      "confusion_matrix": [
+        [
+          5758,
+          49,
+          165,
+          833
+        ],
+        [
+          28,
+          0,
+          3,
+          16
+        ],
+        [
+          11,
+          2,
+          2,
+          29
+        ],
+        [
+          61,
+          7,
+          15,
+          1337
+        ]
+      ],
+      "support_no": 6805,
+      "support_minor": 47,
+      "support_major": 44,
+      "support_dest": 1420
+    }
+  ],
+  "mean_macro_f1": 0.4011,
+  "std_macro_f1": 0.0091,
+  "mean_f1_minor": 0.0143,
+  "mean_f1_major": 0.0125
+}
