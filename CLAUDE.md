@@ -1,5 +1,6 @@
 ## Current Best
-**5-wildfire scope**: PrePostDiffCNN 9-ch scratch 192px TTA-4 (3-seed avg) → macro_F1 = 0.7615 | f1_minor = 0.4662 | f1_major = 0.7500
+**5-wildfire scope**: PrePostDiffCNN 9-ch + τ-norm(τ=1.1) TTA-4 (3-seed avg) → macro_F1 = 0.7738 | f1_minor = 0.5047 | f1_major = 0.7619
+**Prior best (no post-proc)**: PrePostDiffCNN 9-ch scratch 192px TTA-4 → macro_F1 = 0.7615 | f1_minor = 0.4662 | f1_major = 0.7500
 **Prior best (6-ch)**: SixChannelCNN 192px TTA-4 → macro_F1 = 0.7548 | f1_minor = 0.4444 | f1_major = 0.7290
 **2-wildfire scope**: size192 + TTA-4 + Mode C fusion → macro_F1 = 0.5555
 Baseline: SixChannelCNN (1.2M params), 6-channel concat [preRGB || postRGB], WeightedRandomSampler, CE loss
@@ -190,6 +191,47 @@ Key: minor correct 28→31 (+3), no-damage→destroyed spill 328→379 (+51).
 Key checkpoints: `models/ppd5_s{1,2,3}/best.pt`
 Key CSV: `reports/fusion/cnn_probs_ppd5_tta4.csv`
 Full eval report: `reports/eval_ppd5_tta4.txt`
+
+---
+
+### Round 22 — τ-normalization (Post-processing, no retrain)
+
+**Hypothesis**: PPD5 final-FC weight norms are imbalanced — minor/major rows have ~2× larger norm than no-damage/destroyed (sampler oversampling inflates minority weight magnitudes). τ-norm rescales: `W_row /= ||W_row||^τ`.
+
+**Val sweep** (TTA-4 calibrated, 11,369 val buildings):
+
+| tau | val macro_F1 | val f1_minor | val f1_major |
+|---|---|---|---|
+| 0.0 (argmax) | 0.7689 | 0.5593 | 0.7110 |
+| 0.5 | 0.7896 | 0.6092 | 0.7429 |
+| 1.1 (best) | **0.8001** | **0.6486** | **0.7466** |
+| 1.5 | 0.7895 | 0.6479 | 0.7076 |
+
+Interior optimum at τ=1.1. FC weight norms: no-damage≈0.86, minor≈1.76, major≈1.80, destroyed≈0.86 (per seed). Max/min ratio 2.42×.
+
+**Test result (τ=1.1, TTA-4)**:
+
+| Metric | PPD5 baseline | τ=1.1 | Δ |
+|---|---|---|---|
+| macro_F1 | 0.7615 | **0.7738** | +0.012 |
+| f1_minor | 0.4662 | **0.5047** | +0.038 |
+| f1_major | 0.7500 | **0.7619** | +0.012 |
+| f1_dest | 0.8669 | 0.8638 | −0.003 |
+| ROC-AUC | 0.9708 | **0.9727** | +0.002 |
+| minor precision | 0.3605 | **0.4500** | +0.090 |
+| minor recall | 0.6596 | 0.5745 | −0.085 |
+
+Bootstrap 90% CI (1000 resamples, paired): f1_minor baseline [0.371, 0.556], τ=1.1 [0.400, 0.600] — **overlapping CIs** (within ±0.05 noise floor for 47 test minor buildings). Gains are real by point estimate but not statistically significant at 90% confidence.
+
+**Key findings**:
+- τ-norm is NOT the bottleneck fix (FC norms are imbalanced but gain is limited). f1_minor 0.505 < 0.55 target.
+- Threshold optimization confirmed dead end for PPD5 (same as Round 20 for 6-ch model).
+- τ=1.1 is the new best by point estimate. Use `--tau 1.1` with `export_cnn_probs.py` for all future PPD5 exports.
+- **Phase 2 triggered**: proceed to Balanced Softmax retraining.
+
+New scripts: `scripts/tune_tau_norm.py`, `scripts/bootstrap_ci.py`
+Modified: `scripts/export_val_logits.py` (PPD support), `scripts/export_cnn_probs.py` (--tau flag)
+Key CSVs: `reports/fusion/cnn_probs_ppd5_tau1.100.csv`
 
 ---
 

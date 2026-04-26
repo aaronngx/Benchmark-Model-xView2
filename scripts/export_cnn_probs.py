@@ -40,6 +40,28 @@ def _load_model(ckpt_path: str, device):
     return model
 
 
+def _apply_tau_norm(model, tau: float) -> None:
+    """Rescale final FC weight rows by ||w||^tau (τ-normalization, Kang et al. 2020).
+
+    Targets model.head[4] — the Linear(128 → num_classes) layer produced by
+    _make_head() in classifiers.py:42-49.  Designed for PrePostDiffCNN and other
+    models that use _make_head; will assert loudly if the architecture changes.
+
+    tau=0.0 is a no-op (identity).  Typical useful range: [0.3, 1.2].
+    """
+    import torch.nn as nn
+    if tau == 0.0:
+        return
+    layer = model.head[4]
+    assert isinstance(layer, nn.Linear), (
+        f"model.head[4] is {type(layer).__name__}, not Linear — "
+        "_make_head() changed? Update _apply_tau_norm() to match."
+    )
+    W = layer.weight.data
+    norms = W.norm(dim=1, keepdim=True).clamp(min=1e-8)
+    layer.weight.data = W / norms.pow(tau)
+
+
 def _infer_probs(model, loader, device, tta: int = 0) -> np.ndarray:
     """Run inference; return softmax probabilities (N, 4).
 
@@ -109,6 +131,9 @@ def main() -> None:
                    help="Path to official_train_split_seed42.json (required when --split train_val)")
     p.add_argument("--no_preload", action="store_true",
                    help="Disable RAM preloading of crops (required for large datasets)")
+    p.add_argument("--tau", type=float, default=0.0,
+                   help="τ-normalization exponent for final FC (PrePostDiffCNN head[4]). "
+                        "0.0 = off (default). Find best value with scripts/tune_tau_norm.py.")
     args = p.parse_args()
 
     import torch
@@ -177,10 +202,14 @@ def main() -> None:
     )
 
     # Run inference across all checkpoints, average softmax
+    if args.tau != 0.0:
+        print(f"tau-normalization: tau={args.tau} (applied to model.head[4] per checkpoint)")
     all_seed_probs: list[np.ndarray] = []
     for ckpt_path in args.ckpts:
         print(f"  Loading: {ckpt_path}")
         model = _load_model(ckpt_path, device)
+        if args.tau != 0.0:
+            _apply_tau_norm(model, args.tau)
         probs = _infer_probs(model, loader, device, tta=args.tta)   # (N, 4)
         all_seed_probs.append(probs)
         del model

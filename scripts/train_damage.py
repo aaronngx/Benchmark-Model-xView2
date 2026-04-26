@@ -2556,7 +2556,7 @@ def main() -> None:
 
     # Long-tail losses (Deliverable A)
     p.add_argument("--loss", type=str, default="ce",
-                   choices=["ce", "cb_ce", "focal", "ldam_drw"],
+                   choices=["ce", "cb_ce", "focal", "ldam_drw", "balanced_softmax"],
                    help="Loss function: ce (default), cb_ce, focal, ldam_drw")
     p.add_argument("--beta",            type=float, default=0.9999,
                    help="CB beta for cb_ce / focal / ldam_drw DRW phase (default 0.9999)")

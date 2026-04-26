@@ -2,10 +2,11 @@
 Long-tail loss functions and logit adjustment utilities.
 
 Losses:
-  ce          — standard CrossEntropyLoss (baseline, no change)
-  cb_ce       — Class-Balanced CrossEntropy (Cui et al. 2019)
-  focal       — Focal Loss (Lin et al. 2017), optionally with CB weights
-  ldam_drw    — LDAM Loss + Deferred Re-Weighting (Cao et al. 2019)
+  ce                — standard CrossEntropyLoss (baseline, no change)
+  cb_ce             — Class-Balanced CrossEntropy (Cui et al. 2019)
+  focal             — Focal Loss (Lin et al. 2017), optionally with CB weights
+  ldam_drw          — LDAM Loss + Deferred Re-Weighting (Cao et al. 2019)
+  balanced_softmax  — Balanced Softmax CE (Ren et al. 2020): training-time logit adjustment
 
 Utilities:
   compute_class_counts(records)   -> np.ndarray (num_classes,)
@@ -198,6 +199,29 @@ class LDAMLoss(nn.Module):
         return F.cross_entropy(output, targets, weight=weight)
 
 
+# ---------------------------------------------------------------------------
+# Balanced Softmax Loss
+# ---------------------------------------------------------------------------
+
+class BalancedSoftmaxLoss(nn.Module):
+    """
+    Balanced Softmax CE Loss (Ren et al. 2020).
+
+    Adds log(N_c / N_total) to each class logit during training, correcting
+    the classifier's implicit prior bias toward frequent classes.  This is
+    training-time logit adjustment — distinct from inference-time logit_adjust().
+
+    log_prior: (C,) tensor = log(class_count / total_count), one value per class.
+               Pre-computed from raw training counts (before any sampling).
+    """
+    def __init__(self, log_prior: torch.Tensor) -> None:
+        super().__init__()
+        self.register_buffer("log_prior", log_prior)
+
+    def forward(self, logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        return F.cross_entropy(logits + self.log_prior.to(logits.device), labels)
+
+
 class ConfusionLoss(nn.Module):
     """
     Pairwise confusion penalty: pushes minor-damage features away from no-damage
@@ -287,9 +311,14 @@ def build_criterion(
             weight=None,
         )
 
+    elif loss_type == "balanced_softmax":
+        log_prior = torch.tensor(np.log(prior), dtype=torch.float32)
+        info["log_prior"] = np.log(prior).tolist()
+        criterion = BalancedSoftmaxLoss(log_prior)
+
     else:
         raise ValueError(f"Unknown loss_type '{loss_type}'. "
-                         f"Choose from: ce, cb_ce, focal, ldam_drw")
+                         f"Choose from: ce, cb_ce, focal, ldam_drw, balanced_softmax")
 
     return criterion, info
 

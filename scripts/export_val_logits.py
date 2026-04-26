@@ -56,14 +56,26 @@ def _load_records(buildings_csv: str, train_split_json: str) -> list[dict]:
 
 
 def _run_inference(ckpt_path: str, records: list[dict], size: int, tta: int) -> np.ndarray:
-    """Return logits array (N, 4) for one checkpoint."""
+    """Return logits array (N, 4) for one checkpoint.
+
+    Supports SixChannelCNN (6-ch) and PrePostDiffCNN (9-ch): the dataset always
+    yields 6-channel tensors; if the loaded model is PrePostDiffCNN,
+    from_six_channel() is applied after any rotation/flip augmentation so the
+    diff channels are computed on the already-transformed input — matching the
+    pattern in export_cnn_probs.py:56-59.
+    """
     import torch
     from disaster_bench.data.dataset import CropDataset, tta_transforms, collate
-    from disaster_bench.models.damage.six_channel import load_checkpoint
+    from disaster_bench.models.damage.classifiers import load_classifier, PrePostDiffCNN
 
-    device = "cpu"
-    model = load_checkpoint(ckpt_path, device=device)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model, _model_type = load_classifier(ckpt_path, device=device)
     model.eval()
+
+    _is_ppd = isinstance(model, PrePostDiffCNN)
+
+    def _maybe_ppd(t: torch.Tensor) -> torch.Tensor:
+        return PrePostDiffCNN.from_six_channel(t) if _is_ppd else t
 
     ds = CropDataset(records, size=size, augment=False, preload=True)
     loader = torch.utils.data.DataLoader(
@@ -76,18 +88,20 @@ def _run_inference(ckpt_path: str, records: list[dict], size: int, tta: int) -> 
     if tta == 0:
         with torch.no_grad():
             for x, _ in loader:
-                logits = model(x.to(device))
+                logits = model(_maybe_ppd(x.to(device)))
                 all_logits.append(logits.cpu().numpy())
     else:
-        # TTA: average logits over n_views per building
+        # TTA: average logits over n_views per building.
+        # Rotation/flip happens first (inside tta_transforms), then _maybe_ppd
+        # converts 6-ch → 9-ch so the diff is computed on the rotated input.
         for i in range(len(ds)):
             x, _ = ds[i]
             views = tta_transforms(x, n_views=tta)
             view_logits = []
             with torch.no_grad():
                 for v in views:
-                    t = torch.from_numpy(v).unsqueeze(0).float()
-                    view_logits.append(model(t).cpu().numpy()[0])
+                    t = torch.from_numpy(v).unsqueeze(0).float().to(device)
+                    view_logits.append(model(_maybe_ppd(t)).cpu().numpy()[0])
             all_logits.append(np.mean(view_logits, axis=0))
         all_logits = [np.stack(all_logits)]
 

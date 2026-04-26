@@ -1,0 +1,32 @@
+========================================================================
+Model : cnn_probs_balsm_tau1.1_tta4
+N     : 8316  |  Val distribution: no-damage=6805  minor-damage=47  major-damage=44  destroyed=1420
+========================================================================
+
+OVERVIEW
+  Accuracy         : 0.8470  (NOTE: misleading for imbalanced data — use Macro F1)
+  Macro F1         : 0.5470  (equal weight per class regardless of support)
+  ROC-AUC (macro)  : 0.9500  (class separability across all thresholds, one-vs-rest)
+
+PER-CLASS METRICS
+  Class               Precision   Recall       F1   ROC-AUC    PR-AUC  Support
+  ----------------------------------------------------------------------------
+  no-damage              0.9971   0.8223   0.9013    0.9901    0.9975     6805
+  minor-damage           0.0836   0.6596   0.1483    0.8744    0.4890       47
+  major-damage           0.2335   0.8864   0.3697    0.9483    0.8280       44
+  destroyed              0.6362   0.9704   0.7685    0.9871    0.9553     1420
+
+MINORITY CLASS FOCUS  (the metrics that matter most for damage detection)
+  minor-damage  precision=0.0836  recall=0.6596  F1=0.1483  PR-AUC=0.4890
+  major-damage  precision=0.2335  recall=0.8864  F1=0.3697  PR-AUC=0.8280
+
+  Why PR-AUC matters here: ROC-AUC can be optimistic when negatives vastly
+  outnumber positives. PR-AUC directly measures precision vs recall trade-off
+  and is much lower when a model sparsely detects rare classes correctly.
+
+CONFUSION MATRIX  (rows = true class, cols = predicted class)
+                     no-damage minor-dam major-dam destroyed
+  no-damage               5596       326       107       776
+  minor-damage               6        31         2         8
+  major-damage               0         1        39         4
+  destroyed                 10        13        19      1378
